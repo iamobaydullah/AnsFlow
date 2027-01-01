@@ -1,0 +1,27 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": {"Major": 0, "Minor": 1, "Patch": 4, "Build": 0},
+    "ProductVersion": {"Major": 0, "Minor": 1, "Patch": 4, "Build": 0},
+    "FileFlagsMask": "3f",
+    "FileFlags": "00",
+    "FileOS": "040004",
+    "FileType": "01",
+    "FileSubType": "00"
+  },
+  "StringFileInfo": {
+    "Comments": "Flow-style PC switching for MX Keys + MX Master 4",
+    "CompanyName": "Ans",
+    "FileDescription": "AnsFlow - Logitech Flow replacement",
+    "FileVersion": "0.1.4.0",
+    "InternalName": "AnsFlow",
+    "LegalCopyright": "Ans",
+    "OriginalFilename": "AnsFlow0_1_4.exe",
+    "ProductName": "AnsFlow",
+    "ProductVersion": "0.1.4.0"
+  },
+  "VarFileInfo": {
+    "Translation": {"LangID": 1033, "CharsetID": 1200}
+  },
+  "IconPath": "icon.ico",
+  "ManifestPath": "ansflow.manifest"
+}
