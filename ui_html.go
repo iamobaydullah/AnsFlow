@@ -71,7 +71,7 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 <p class="muted">Click a control's action to change it. Paste 2nd / 3rd clipboard item can be added to any mouse button or keyboard key.</p>
 </div>
 
-<h2>Clipboard History (this PC only)</h2>
+<h2>Clipboard History (Windows, this PC)</h2>
 <div class="card" id="clip"></div>
 
 <h2>Offline Backup</h2>

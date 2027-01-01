@@ -1,22 +1,38 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf16"
 )
 
-// Local clipboard history (per PC, never shared) + last-copy tracking for
-// the switch-time transfer to the other PC.
+// Clipboard: WINDOWS clipboard history is the single source for paste
+// latest/2nd/3rd, the Win+V popup list and the settings preview (text and
+// image items). AnsFlow keeps no history of its own; it only tracks the
+// last copied TEXT for the switch-time transfer to the other PC.
 type clipboardManager struct {
 	mu              sync.Mutex
-	history         []string // newest first, local copies only
 	lastSeq         uint32
 	ignoreSeq       map[uint32]bool
+	suppressUntil   time.Time // ignore clipboard changes we caused (paste set)
 	lastCopied      string
 	lastCopiedHash  string
 	copiedSinceMove bool // new local copy since last PC switch/arrival
+
+	cacheMu    sync.Mutex
+	cacheItems []winClipItem
+	cacheAt    time.Time
 }
 
 func newClipboardManager() *clipboardManager {
@@ -28,11 +44,11 @@ func hashText(s string) string {
 	return hex.EncodeToString(h[:8])
 }
 
+// run tracks the last copied text only (for switch-time transfer).
 func (c *clipboardManager) run() {
 	c.lastSeq = clipboardSeq()
 	if txt, ok := getClipboardText(); ok && txt != "" {
 		c.mu.Lock()
-		c.history = []string{txt}
 		c.lastCopied = txt
 		c.lastCopiedHash = hashText(txt)
 		c.mu.Unlock()
@@ -45,7 +61,7 @@ func (c *clipboardManager) run() {
 		}
 		c.lastSeq = seq
 		c.mu.Lock()
-		ignore := c.ignoreSeq[seq]
+		ignore := c.ignoreSeq[seq] || time.Now().Before(c.suppressUntil)
 		delete(c.ignoreSeq, seq)
 		c.mu.Unlock()
 		if ignore {
@@ -56,17 +72,6 @@ func (c *clipboardManager) run() {
 			continue
 		}
 		c.mu.Lock()
-		// dedupe: move to front
-		out := []string{txt}
-		for _, h := range c.history {
-			if h != txt {
-				out = append(out, h)
-			}
-		}
-		if len(out) > 20 {
-			out = out[:20]
-		}
-		c.history = out
 		c.lastCopied = txt
 		c.lastCopiedHash = hashText(txt)
 		c.copiedSinceMove = true
@@ -74,8 +79,7 @@ func (c *clipboardManager) run() {
 	}
 }
 
-// setFromPeer puts transferred text on the clipboard for Ctrl+V without
-// touching local history (2nd/3rd items stay this PC's own).
+// setFromPeer puts transferred text on the clipboard for Ctrl+V.
 func (c *clipboardManager) setFromPeer(txt string) {
 	if txt == "" {
 		return
@@ -83,8 +87,10 @@ func (c *clipboardManager) setFromPeer(txt string) {
 	if setClipboardText(txt) {
 		c.mu.Lock()
 		c.ignoreSeq[clipboardSeq()] = true
+		c.suppressUntil = time.Now().Add(2 * time.Second)
 		c.copiedSinceMove = false
 		c.mu.Unlock()
+		c.invalidateCache()
 		logf("clipboard: received text from other PC (%d chars)", len(txt))
 	}
 }
@@ -107,50 +113,257 @@ func (c *clipboardManager) markArrived() {
 	c.mu.Unlock()
 }
 
-// pasteItem pastes history[index] (0=latest,1=2nd,2=3rd) without reordering.
+// ---- Windows clipboard history via hidden PowerShell WinRT helper ----
+
+type winClipItem struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"` // text | image | other
+	Preview string `json:"preview"`
+}
+
+// The helper reads ANSFLOW_CLIP_MODE (list|set), ANSFLOW_CLIP_INDEX,
+// ANSFLOW_CLIP_ID, ANSFLOW_CLIP_KIND from the environment (no quoting
+// issues) and prints one JSON line: {"ok":true,"items":[...]} or
+// {"ok":false,"error":"..."}.
+const winClipScript = `
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+  $null = [Windows.ApplicationModel.DataTransfer.DataPackage, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+  $null = [Windows.ApplicationModel.DataTransfer.StandardDataFormats, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+  $null = [Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime]
+  $null = [Windows.ApplicationModel.DataTransfer.DataPackageOperation, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+  $null = [Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+  function Await($op, $type) {
+    $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+      $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation` + "`" + `1'
+    } | Select-Object -First 1
+    $task = $m.MakeGenericMethod($type).Invoke($null, @($op))
+    $task.Wait()
+    return $task.Result
+  }
+  $Clipboard = [Windows.ApplicationModel.DataTransfer.Clipboard]
+  $Formats = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]
+  if (-not $Clipboard::IsHistoryEnabled()) {
+    Write-Output '{"ok":false,"error":"clipboard history is disabled in Windows Settings"}'
+    exit 0
+  }
+  $res = Await ($Clipboard::GetHistoryItemsAsync()) ([Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime])
+  if ("$($res.Status)" -ne 'Success') {
+    Write-Output ('{"ok":false,"error":"history status ' + $res.Status + '"}')
+    exit 0
+  }
+  $mode = $env:ANSFLOW_CLIP_MODE
+  if ($mode -eq 'set') {
+    $item = $null
+    if ($env:ANSFLOW_CLIP_ID) {
+      foreach ($it in $res.Items) { if ($it.Id -eq $env:ANSFLOW_CLIP_ID) { $item = $it; break } }
+    }
+    if ($null -eq $item) {
+      $idx = [int]$env:ANSFLOW_CLIP_INDEX
+      if ($idx -lt 0 -or $idx -ge $res.Items.Count) {
+        Write-Output '{"ok":false,"error":"history index out of range"}'
+        exit 0
+      }
+      $item = $res.Items[$idx]
+    }
+    $done = $false
+    try { $done = [bool]$Clipboard::SetHistoryItemAsContent($item) } catch { $done = $false }
+    if (-not $done) {
+      $view = $item.Content
+      $dp = [Windows.ApplicationModel.DataTransfer.DataPackage]::new()
+      $dp.RequestedOperation = [Windows.ApplicationModel.DataTransfer.DataPackageOperation]::Copy
+      if ($view.Contains($Formats::Bitmap) -and ($env:ANSFLOW_CLIP_KIND -eq 'image' -or -not $view.Contains($Formats::Text))) {
+        $ref = Await ($view.GetBitmapAsync()) ([Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime])
+        $dp.SetBitmap($ref)
+      } elseif ($view.Contains($Formats::Text)) {
+        $txt = Await ($view.GetTextAsync()) ([string])
+        $dp.SetText($txt)
+      } else {
+        Write-Output '{"ok":false,"error":"history item has no text or image"}'
+        exit 0
+      }
+      $Clipboard::SetContent($dp)
+      $Clipboard::Flush()
+    }
+    Write-Output '{"ok":true}'
+    exit 0
+  }
+  $out = @()
+  foreach ($it in $res.Items) {
+    $view = $it.Content
+    if ($view.Contains($Formats::Text)) {
+      $txt = Await ($view.GetTextAsync()) ([string])
+      if ($txt.Length -gt 200) { $txt = $txt.Substring(0, 200) }
+      $out += @{ id = $it.Id; kind = 'text'; preview = $txt }
+    } elseif ($view.Contains($Formats::Bitmap)) {
+      $out += @{ id = $it.Id; kind = 'image'; preview = '[Image]' }
+    } else {
+      $out += @{ id = $it.Id; kind = 'other'; preview = '[Other]' }
+    }
+  }
+  Write-Output (@{ ok = $true; items = @($out) } | ConvertTo-Json -Compress -Depth 4)
+} catch {
+  $msg = ($_.Exception.Message -replace '["\\]', ' ')
+  Write-Output ('{"ok":false,"error":"' + $msg + '"}')
+}
+`
+
+func encodePS(script string) string {
+	u := utf16.Encode([]rune(script))
+	b := make([]byte, len(u)*2)
+	for i, v := range u {
+		b[i*2] = byte(v)
+		b[i*2+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+type winClipResult struct {
+	OK    bool          `json:"ok"`
+	Error string        `json:"error"`
+	Items []winClipItem `json:"items"`
+}
+
+func parseWinClipResult(out []byte) (*winClipResult, error) {
+	// Helper prints exactly one JSON line; tolerate stray lines around it.
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var r winClipResult
+		if err := json.Unmarshal([]byte(line), &r); err == nil {
+			return &r, nil
+		}
+	}
+	return nil, fmt.Errorf("no JSON in helper output: %.200s", string(out))
+}
+
+// runWinClip runs the hidden PowerShell helper with a hard timeout.
+func runWinClip(mode string, index int, id, kind string) (*winClipResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe",
+		"-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
+		"-EncodedCommand", encodePS(winClipScript))
+	cmd.Env = append(os.Environ(),
+		"ANSFLOW_CLIP_MODE="+mode,
+		fmt.Sprintf("ANSFLOW_CLIP_INDEX=%d", index),
+		"ANSFLOW_CLIP_ID="+id,
+		"ANSFLOW_CLIP_KIND="+kind)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%v (stderr: %.200s)", err, stderr.String())
+	}
+	return parseWinClipResult(stdout.Bytes())
+}
+
+func (c *clipboardManager) invalidateCache() {
+	c.cacheMu.Lock()
+	c.cacheAt = time.Time{}
+	c.cacheMu.Unlock()
+}
+
+// windowsItems returns Windows clipboard history items, newest first,
+// cached briefly so popup/settings don't spawn PowerShell repeatedly.
+// Fallback: current clipboard text as the only item.
+func (c *clipboardManager) windowsItems() []winClipItem {
+	c.cacheMu.Lock()
+	if time.Since(c.cacheAt) < 2500*time.Millisecond && c.cacheItems != nil {
+		items := c.cacheItems
+		c.cacheMu.Unlock()
+		return items
+	}
+	c.cacheMu.Unlock()
+
+	res, err := runWinClip("list", 0, "", "")
+	var items []winClipItem
+	switch {
+	case err != nil:
+		logf("winclip: history list failed: %v", err)
+	case !res.OK:
+		logf("winclip: history unavailable: %s", res.Error)
+	default:
+		items = res.Items
+	}
+	if items == nil {
+		// History disabled/empty/unavailable: current clipboard text only.
+		if txt, ok := getClipboardText(); ok && txt != "" {
+			preview := txt
+			if len(preview) > 200 {
+				preview = preview[:200]
+			}
+			items = []winClipItem{{Kind: "text", Preview: preview}}
+		} else {
+			items = []winClipItem{}
+		}
+	}
+	c.cacheMu.Lock()
+	c.cacheItems = items
+	c.cacheAt = time.Now()
+	c.cacheMu.Unlock()
+	return items
+}
+
+// pasteItem pastes Windows clipboard history[index] (0=latest, 1=2nd,
+// 2=3rd), text or image, into the foreground app.
 func (c *clipboardManager) pasteItem(index int) {
-	c.mu.Lock()
-	if index < 0 || index >= len(c.history) {
-		c.mu.Unlock()
+	if index < 0 {
 		return
 	}
-	txt := c.history[index]
-	c.mu.Unlock()
-	if index == 0 {
-		sendShortcut(0x11, 'V')
-		return
+	// Use the cached item's Id when fresh (popup selection), else the
+	// helper re-fetches history and picks by index at press time.
+	id, kind := "", ""
+	c.cacheMu.Lock()
+	if time.Since(c.cacheAt) < 2500*time.Millisecond && index < len(c.cacheItems) {
+		id = c.cacheItems[index].ID
+		kind = c.cacheItems[index].Kind
 	}
-	prev, _ := getClipboardText()
-	if !setClipboardText(txt) {
+	c.cacheMu.Unlock()
+
+	res, err := runWinClip("set", index, id, kind)
+	if err != nil || !res.OK {
+		reason := ""
+		if err != nil {
+			reason = err.Error()
+		} else {
+			reason = res.Error
+		}
+		logf("winclip: paste item %d failed: %s", index+1, reason)
+		if index == 0 {
+			sendShortcut(0x11, 'V') // latest = current clipboard anyway
+		}
 		return
 	}
 	c.mu.Lock()
 	c.ignoreSeq[clipboardSeq()] = true
+	c.suppressUntil = time.Now().Add(2 * time.Second)
 	c.mu.Unlock()
-	time.Sleep(30 * time.Millisecond)
+	c.invalidateCache()
+	time.Sleep(60 * time.Millisecond)
 	sendShortcut(0x11, 'V')
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		// restore previous clipboard so Ctrl+V stays the latest copy
-		if cur, ok := getClipboardText(); ok && cur == txt && prev != "" {
-			if setClipboardText(prev) {
-				c.mu.Lock()
-				c.ignoreSeq[clipboardSeq()] = true
-				c.mu.Unlock()
-			}
-		}
-	}()
+	logf("winclip: pasted Windows history item %d", index+1)
 }
 
+// historyPreview is the settings-page / popup list: Windows history items.
 func (c *clipboardManager) historyPreview() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]string, len(c.history))
-	for i, h := range c.history {
-		if len(h) > 80 {
-			h = h[:80] + "…"
+	items := c.windowsItems()
+	out := make([]string, len(items))
+	for i, it := range items {
+		p := it.Preview
+		if it.Kind == "image" {
+			p = "[Image]"
 		}
-		out[i] = h
+		if len(p) > 80 {
+			p = p[:80] + "…"
+		}
+		out[i] = p
 	}
 	return out
 }

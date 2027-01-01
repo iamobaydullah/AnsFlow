@@ -21,9 +21,13 @@ var (
 )
 
 func (a *app) requestClipPopup() {
-	if a.hwnd != 0 {
-		pPostMessageW.Call(a.hwnd, wmShowClip, 0, 0)
+	if a.hwnd == 0 {
+		return
 	}
+	go func() {
+		a.clip.windowsItems() // prefetch/cache Windows history off UI thread
+		pPostMessageW.Call(a.hwnd, wmShowClip, 0, 0)
+	}()
 }
 
 func (a *app) showClipPopup() {
@@ -77,7 +81,7 @@ func (a *app) showClipPopup() {
 		4, 4, uintptr(w-16), uintptr(h-44), hwnd, 0, hInstance, 0)
 	clipList = lb
 	if len(items) == 0 {
-		pSendMessageW.Call(lb, 0x0180, 0, uintptr(unsafe.Pointer(u16("(clipboard is empty - copy something first)")))) // LB_ADDSTRING
+		pSendMessageW.Call(lb, 0x0180, 0, uintptr(unsafe.Pointer(u16("(Windows clipboard history is empty - copy something first)")))) // LB_ADDSTRING
 	}
 	for i, it := range items {
 		line := fmt.Sprintf("%d. %s", i+1, strings.ReplaceAll(it, "\n", " "))

@@ -68,3 +68,21 @@ func TestMediaCIDAlias(t *testing.T) {
 		t.Fatal("vk control map")
 	}
 }
+
+func TestParseWinClipResult(t *testing.T) {
+	out := []byte("noise line\n{\"ok\":true,\"items\":[{\"id\":\"a\",\"kind\":\"image\",\"preview\":\"[Image]\"},{\"id\":\"b\",\"kind\":\"text\",\"preview\":\"hello\"}]}\n")
+	r, err := parseWinClipResult(out)
+	if err != nil || !r.OK || len(r.Items) != 2 || r.Items[0].Kind != "image" || r.Items[1].Preview != "hello" {
+		t.Fatalf("parse winclip %v %+v", err, r)
+	}
+	r, err = parseWinClipResult([]byte(`{"ok":false,"error":"history status AccessDenied"}`))
+	if err != nil || r.OK || r.Error == "" {
+		t.Fatalf("parse winclip error %v %+v", err, r)
+	}
+	if _, err := parseWinClipResult([]byte("no json")); err == nil {
+		t.Fatal("expected parse error")
+	}
+	if encodePS("Write-Output 1") == "" {
+		t.Fatal("encodePS empty")
+	}
+}
