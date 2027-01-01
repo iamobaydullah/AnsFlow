@@ -1,6 +1,6 @@
 package main
 
-// Embedded 2C logo -> HICON for tray/popup, so source-only GitHub
+// Embedded 2C logo -> HICON for tray, so source-only GitHub
 // builds (no .ico/.syso in repo) still show the orange logo.
 
 import (

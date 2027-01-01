@@ -21,7 +21,6 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 .cat{color:#00e5c7;text-transform:uppercase;font-size:13px;letter-spacing:.08em;margin:16px 0 6px}
 .act{display:flex;gap:10px;align-items:center;width:100%;text-align:left;margin:5px 0;padding:11px 12px;background:#1e1f24}
 .dots{color:#888;letter-spacing:2px}
-.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style></head><body>
 <h1>AnsFlow <span class="muted" id="ver"></span></h1>
 <div class="card" id="updateCard">
@@ -68,14 +67,7 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 <button onclick="addProfile()">Add profile</button>
 <button onclick="delProfile()">Delete profile</button>
 <div id="controls"></div>
-<p class="muted">Click a control's action to change it. Paste 2nd / 3rd clipboard item can be added to any mouse button or keyboard key.</p>
-</div>
-
-<h2>Clipboard (AnsFlow)</h2>
-<div class="card">
-<p class="muted">Only copies made while AnsFlow runs appear here - old Windows history and Windows-pinned items stay out. Paste 2nd/3rd and the Win+V list paste from here, images included. Hide removes an item from AnsFlow only (Windows keeps it) and it will not come back. Clear all keeps pinned items in both AnsFlow and Windows. Between PCs only the latest copy syncs.</p>
-<p><button onclick="clipAction('clear','')">Clear all (keep pinned)</button></p>
-<div id="clip"></div>
+<p class="muted">Click a control's action to change it. Copy/paste and Win+V are plain Windows - AnsFlow has no clipboard of its own. On PC switch, the last copied text goes to the other PC.</p>
 </div>
 
 <h2>Offline Backup</h2>
@@ -83,7 +75,7 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 <button onclick="downloadBackup()">Download settings backup</button>
 <input type="file" id="restoreFile" accept=".json">
 <button onclick="restoreBackup()">Restore from file</button>
-<p class="muted">Backup file has no pair code and no clipboard history. Keep it anywhere offline.</p>
+<p class="muted">Backup file has no pair code. Keep it anywhere offline.</p>
 </div>
 
 <div id="picker"><div id="pickerBox">
@@ -124,11 +116,7 @@ function render(){
  profile.innerHTML='<option value="">All apps (global)</option>'+profs.map(p=>'<option value="'+esc(p)+'">'+esc(p)+'</option>').join('');
  if([...profile.options].some(o=>o.value==cur))profile.value=cur;
  renderControls();
- clip.innerHTML=(S.clipboard||[]).length?S.clipboard.map((c,i)=>'<div class="row"><div>'+(i+1)+'</div><div class="name clip">'+(c.pinned?'📌 ':'')+esc(c.preview)+'</div>'+
-  '<button onclick="clipAction(\'pin\',\''+c.id+'\')">'+(c.pinned?'Unpin':'Pin')+'</button>'+
-  '<button onclick="clipAction(\'hide\',\''+c.id+'\')">Hide</button>'+
-  '<button onclick="clipAction(\'delete\',\''+c.id+'\')">Delete</button></div>').join('')
-  :'<span class="muted">Copy some text or an image, it will show here.</span>';
+
 }
 function actionName(a){if(!a)return'Default';const d=S.actions.find(x=>x.id==a.action);
  let n=d?d.name:a.action; if(a.action=='keyboard-shortcut'&&a.shortcut)n+=' ('+a.shortcut+')';return n;}
@@ -198,10 +186,6 @@ async function installUpdate(){
  updateInfo.textContent='Downloading...';
  const r=await api('/api/update/install',{method:'POST',body:'{}'});const j=await r.json();
  updateInfo.textContent=j.ok?('Setup started (v'+j.version+') - choose Yes in the setup window'):('Install failed: '+j.error);
-}
-async function clipAction(action,id){
- if(action=='clear'&&!confirm('Clear all clipboard items except pinned, in AnsFlow and Windows?'))return;
- await api('/api/clipboard',{method:'POST',body:JSON.stringify({action,id})});load();
 }
 load();setInterval(load,5000);
 </script></body></html>`

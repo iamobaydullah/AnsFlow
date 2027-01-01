@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const version = "0.2.3"
+const version = "0.3.0"
 
 type Assignment struct {
 	Action   string `json:"action"`
@@ -65,7 +65,7 @@ func defaultSettings() Settings {
 func fixedDefaults() map[string]Assignment {
 	return map[string]Assignment{
 		"mouse:forward": {Action: "copy"},
-		"mouse:back":    {Action: "paste1"},
+		"mouse:back":    {Action: "paste"},
 		"hid:00c4":      {Action: "close-tab"},
 		"hid:01a0":      {Action: "windows-clipboard"},
 	}
@@ -119,8 +119,39 @@ func loadSettings() *settingsStore {
 		st.s.V013Migrated = true
 		logf("settings: v0.1.3 migration applied (fixed defaults + notify toggles)")
 	}
+	if n := migrateRemovedClipboardActions(&st.s); n > 0 {
+		logf("settings: v0.3.0 migration, %d clipboard assignment(s) reset to Default", n)
+	}
 	st.saveLocked()
 	return st
+}
+
+// migrateRemovedClipboardActions (v0.3.0): the AnsFlow clipboard and
+// Paste latest/2nd/3rd actions are removed (user decision 2027-01-01).
+// Assignments pointing at them go back to Default so e.g. Volume
+// up/down/mute do their native job again. The one exception is the
+// Back button's fixed Paste, which becomes plain Paste (Ctrl+V).
+// Returns how many assignments changed.
+func migrateRemovedClipboardActions(s *Settings) int {
+	changed := 0
+	fix := func(m map[string]Assignment) {
+		for control, a := range m {
+			switch a.Action {
+			case "paste1", "paste2", "paste3", "ansflow-clipboard":
+				if control == "mouse:back" && a.Action == "paste1" {
+					m[control] = Assignment{Action: "paste"}
+				} else {
+					delete(m, control)
+				}
+				changed++
+			}
+		}
+	}
+	fix(s.Assignments)
+	for _, prof := range s.Profiles {
+		fix(prof)
+	}
+	return changed
 }
 
 func (st *settingsStore) get() Settings {
@@ -148,7 +179,7 @@ func (st *settingsStore) saveLocked() {
 	}
 }
 
-// exportJSON is the offline backup: no pair code, no device id, no clipboard.
+// exportJSON is the offline backup: no pair code, no device id.
 func (st *settingsStore) exportJSON() []byte {
 	s := st.get()
 	s.PairCode = ""
@@ -184,6 +215,7 @@ func (st *settingsStore) importJSON(data []byte) error {
 		if s.BatteryLowPercent <= 0 || s.BatteryLowPercent > 90 {
 			s.BatteryLowPercent = 20
 		}
+		migrateRemovedClipboardActions(s)
 	})
 	return nil
 }
@@ -214,13 +246,10 @@ type ActionDef struct {
 
 var actionCatalog = []ActionDef{
 	{"default", "Default (no change)", "Recommended"},
-	{"paste2", "Paste 2nd clipboard item", "Recommended"},
-	{"paste3", "Paste 3rd clipboard item", "Recommended"},
 	{"volume-up", "Volume up", "Recommended"},
 	{"keyboard-shortcut", "Keyboard shortcut…", "Recommended"},
-	{"paste1", "Paste latest clipboard item", "Clipboard"},
-	{"ansflow-clipboard", "AnsFlow clipboard list (Win+V popup)", "Clipboard"},
 	{"windows-clipboard", "Windows clipboard (Win+V)", "Clipboard"},
+	{"paste", "Paste (Ctrl+V)", "Clipboard"},
 	{"close-tab", "Close tab (Ctrl+W)", "Computer Functions"},
 	{"copy", "Copy (Ctrl+C)", "Clipboard"},
 	{"cut", "Cut (Ctrl+X)", "Clipboard"},

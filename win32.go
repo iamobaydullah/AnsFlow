@@ -45,7 +45,6 @@ var (
 	pSetClipboardData    = proc(user32, "SetClipboardData")
 	pEmptyClipboard      = proc(user32, "EmptyClipboard")
 	pGetClipboardSeq     = proc(user32, "GetClipboardSequenceNumber")
-	pRegisterClipFormat  = proc(user32, "RegisterClipboardFormatW")
 	pGetForegroundWindow = proc(user32, "GetForegroundWindow")
 	pGetWindowThreadPID  = proc(user32, "GetWindowThreadProcessId")
 	pMessageBoxW         = proc(user32, "MessageBoxW")
@@ -67,7 +66,6 @@ var (
 	pGlobalLock       = proc(kernel32, "GlobalLock")
 	pGlobalUnlock     = proc(kernel32, "GlobalUnlock")
 	pGlobalFree       = proc(kernel32, "GlobalFree")
-	pGlobalSize       = proc(kernel32, "GlobalSize")
 	pOpenProcess      = proc(kernel32, "OpenProcess")
 	pQueryFullImage   = proc(kernel32, "QueryFullProcessImageNameW")
 
@@ -186,11 +184,6 @@ func sendShortcut(vks ...uint16) {
 	}
 }
 
-func keyDown(vk uint16) bool {
-	r, _, _ := pGetAsyncKeyState.Call(uintptr(vk))
-	return r&0x8000 != 0
-}
-
 func sendMouse(flags, data uint32) {
 	in := input{Type: inputMouse}
 	mi := (*mouseInput)(unsafe.Pointer(&in.Ki))
@@ -294,143 +287,6 @@ func setClipboardText(s string) bool {
 		return false
 	}
 	return true
-}
-
-const cfDIB = 8
-
-// clipContent is one clipboard payload (any combination of formats).
-type clipContent struct {
-	text *string
-	dib  []byte
-	png  []byte
-}
-
-func registerClipFormat(name string) uintptr {
-	r, _, _ := pRegisterClipFormat.Call(uintptr(unsafe.Pointer(u16(name))))
-	return r
-}
-
-func allocGlobal(data []byte) uintptr {
-	if len(data) == 0 {
-		data = []byte{0}
-	}
-	h, _, _ := pGlobalAlloc.Call(0x0002, uintptr(len(data))) // GMEM_MOVEABLE
-	if h == 0 {
-		return 0
-	}
-	ptr, _, _ := pGlobalLock.Call(h)
-	if ptr == 0 {
-		pGlobalFree.Call(h)
-		return 0
-	}
-	copy(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(data)), data)
-	pGlobalUnlock.Call(h)
-	return h
-}
-
-func setClipFormat(format uintptr, data []byte) bool {
-	if format == 0 {
-		return false
-	}
-	h := allocGlobal(data)
-	if h == 0 {
-		return false
-	}
-	r, _, _ := pSetClipboardData.Call(format, h)
-	if r == 0 {
-		pGlobalFree.Call(h)
-		return false
-	}
-	return true
-}
-
-// setClipboardExcluded sets the clipboard with history-exclusion formats
-// so Windows does NOT add it to clipboard history or cloud clipboard:
-// pasting a history item must not move it to 1st place.
-func setClipboardExcluded(c clipContent) bool {
-	opened := false
-	for i := 0; i < 10; i++ {
-		if r, _, _ := pOpenClipboard.Call(0); r != 0 {
-			opened = true
-			break
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	if !opened {
-		return false
-	}
-	defer pCloseClipboard.Call()
-	pEmptyClipboard.Call()
-	ok := true
-	if c.text != nil {
-		u, err := syscall.UTF16FromString(*c.text)
-		if err != nil {
-			return false
-		}
-		data := make([]byte, len(u)*2)
-		for i, v := range u {
-			data[i*2] = byte(v)
-			data[i*2+1] = byte(v >> 8)
-		}
-		ok = setClipFormat(cfUnicodeText, data) && ok
-	}
-	if len(c.dib) > 0 {
-		ok = setClipFormat(cfDIB, c.dib) && ok
-	}
-	if len(c.png) > 0 {
-		ok = setClipFormat(registerClipFormat("PNG"), c.png) && ok
-	}
-	dword0 := []byte{0, 0, 0, 0}
-	setClipFormat(registerClipFormat("CanIncludeInClipboardHistory"), dword0)
-	setClipFormat(registerClipFormat("ExcludeClipboardContentFromMonitorProcessing"), dword0)
-	setClipFormat(registerClipFormat("CanUploadToCloudClipboard"), dword0)
-	return ok
-}
-
-// snapshotClipboard captures current text/DIB/PNG so paste can restore
-// the previous clipboard afterwards (also excluded, order untouched).
-func snapshotClipboard() clipContent {
-	var c clipContent
-	if r, _, _ := pOpenClipboard.Call(0); r == 0 {
-		return c
-	}
-	defer pCloseClipboard.Call()
-	if h, _, _ := pGetClipboardData.Call(cfUnicodeText); h != 0 {
-		if ptr, _, _ := pGlobalLock.Call(h); ptr != 0 {
-			u := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), 1<<20)
-			n := 0
-			for n < len(u) && u[n] != 0 {
-				n++
-			}
-			txt := syscall.UTF16ToString(u[:n])
-			c.text = &txt
-			pGlobalUnlock.Call(h)
-		}
-	}
-	readBytes := func(format uintptr) []byte {
-		if format == 0 {
-			return nil
-		}
-		h, _, _ := pGetClipboardData.Call(format)
-		if h == 0 {
-			return nil
-		}
-		size, _, _ := pGlobalSize.Call(h)
-		if size == 0 || size > 256<<20 {
-			return nil
-		}
-		ptr, _, _ := pGlobalLock.Call(h)
-		if ptr == 0 {
-			return nil
-		}
-		defer pGlobalUnlock.Call(h)
-		out := make([]byte, size)
-		copy(out, unsafe.Slice((*byte)(unsafe.Pointer(ptr)), size))
-		return out
-	}
-	c.dib = readBytes(cfDIB)
-	c.png = readBytes(registerClipFormat("PNG"))
-	return c
 }
 
 func foregroundExe() string {

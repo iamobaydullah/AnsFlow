@@ -1,10 +1,10 @@
-AnsFlow v0.1.0 — MX Keys + MX Master 4, duita PC Flow switch
+AnsFlow v0.3.0 — MX Keys + MX Master 4, duita PC Flow switch
 ============================================================
 
 SETUP (duita PC-tei same kaj)
 1. Logi Options+ puropuri bondho koro (tray theke Quit). Logi cholle
    button divert niye jhamela hobe. Firmware update-er jonno pore khulte parba.
-2. AnsFlowSetup0_1_0.exe chalao, Yes dao. Admin lagbe na.
+2. AnsFlowSetup0_3_0.exe chalao, Yes dao. Admin lagbe na.
    SmartScreen ashle: More info > Run anyway.
 3. Windows Firewall jiggasha korle "Allow access" dao (duita PC-r moddhe
    LAN-e kotha bolar jonno lagbe).
@@ -24,14 +24,15 @@ USE
 - Backup hotkey: Ctrl+Alt+Left / Ctrl+Alt+Right.
 - Tray icon right-click: Settings, Switch, Pause, Log, Exit.
 - Buttons & Keys: je kono mouse button / keyboard key-te click kore
-  action list theke action add koro. "Paste 2nd clipboard item" ar
-  "Paste 3rd clipboard item" mouse-eo hobe, keyboard-eo hobe.
-  Clipboard history prottek PC-r nijer, share hoy na.
+  action list theke action add koro.
+- Clipboard: AnsFlow-er alada clipboard nai. Copy/paste ar Win+V
+  plain Windows. Sudhu PC switch-er somoy last copy kora text-ta
+  onno PC-te jay.
 - Per-app profile: app.exe likhe profile add kore oi app-er jonno
   alada button action set kora jay.
 - Battery low hole mouse ar keyboard-er jonno alada notice asbe.
 - Offline backup: Settings page theke backup file download/restore.
-  Backup-e pair code ba clipboard thake na.
+  Backup-e pair code thake na.
 - PC start hole app nije background-e (tray) chalu hobe, window khulbe na.
   Crash hole nije restart nibe.
 

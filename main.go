@@ -354,7 +354,7 @@ func shouldExecuteFrom(control, action, source string, now time.Time) bool {
 	if source == "hook" {
 		// Bounce/auto-repeat guard: a second hook event for the same
 		// key+action within 400ms is the same press (v0.2.2 log
-		// VOLUME_DOWN pasted item 2 twice, second with no log line
+		// VOLUME_DOWN fired twice, second with no log line
 		// because hook logging was throttled). Intentional repeats
 		// slower than that still execute.
 		if last, ok := hookLast[control+"|"+action]; ok && now.Sub(last) < 400*time.Millisecond {
@@ -414,20 +414,14 @@ func (a *app) handleControl(control string) {
 
 func (a *app) executeAction(as Assignment) {
 	switch as.Action {
-	case "paste1":
-		a.clip.pasteItem(0)
-	case "paste2":
-		a.clip.pasteItem(1)
-	case "paste3":
-		a.clip.pasteItem(2)
+	case "paste":
+		sendShortcut(0x11, 'V')
 	case "copy":
 		sendShortcut(0x11, 'C')
 	case "close-tab":
 		sendShortcut(0x11, 'W')
 	case "windows-clipboard":
 		sendShortcut(0x5B, 'V')
-	case "ansflow-clipboard":
-		a.requestClipPopup()
 	case "cut":
 		sendShortcut(0x11, 'X')
 	case "undo":
@@ -648,9 +642,6 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmHotkey:
 		go a.switchToOtherPC("hotkey")
 		return 0
-	case wmShowClip:
-		a.showClipPopup()
-		return 0
 	case wmCommand:
 		switch wParam {
 		case menuSettings:
@@ -848,12 +839,7 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 				}
 			}
 			if wParam == 0x0100 || wParam == 0x0104 { // key down
-				// Win+V -> AnsFlow clipboard list (haptic panel sends
-				// synthetic Win+V for Windows clipboard; injected, ignored here)
-				if hs.VkCode == 'V' && (keyDown(0x5B) || keyDown(0x5C)) {
-					go globalApp.requestClipPopup()
-					return 1
-				}
+				// Win+V is not intercepted: Windows clipboard opens normally.
 				control := controlForVK(hs.VkCode)
 				// Fn-lock fallback: MX Keys volume keys may arrive as
 				// F11/F12. If that F key has no own assignment but the
