@@ -5,9 +5,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"os"
 	"os/exec"
 	"strings"
@@ -121,7 +127,7 @@ type winClipItem struct {
 	Preview string `json:"preview"`
 }
 
-// The helper reads ANSFLOW_CLIP_MODE (list|set), ANSFLOW_CLIP_INDEX,
+// The helper reads ANSFLOW_CLIP_MODE (list|get), ANSFLOW_CLIP_INDEX,
 // ANSFLOW_CLIP_ID, ANSFLOW_CLIP_KIND from the environment (no quoting
 // issues) and prints one JSON line: {"ok":true,"items":[...]} or
 // {"ok":false,"error":"..."}.
@@ -135,6 +141,7 @@ try {
   $null = [Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime]
   $null = [Windows.ApplicationModel.DataTransfer.DataPackageOperation, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
   $null = [Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+  $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
   function Await($op, $type) {
     $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
       $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
@@ -156,7 +163,7 @@ try {
     exit 0
   }
   $mode = $env:ANSFLOW_CLIP_MODE
-  if ($mode -eq 'set') {
+  if ($mode -eq 'get') {
     $item = $null
     if ($env:ANSFLOW_CLIP_ID) {
       foreach ($it in $res.Items) { if ($it.Id -eq $env:ANSFLOW_CLIP_ID) { $item = $it; break } }
@@ -169,26 +176,25 @@ try {
       }
       $item = $res.Items[$idx]
     }
-    $done = $false
-    try { $done = [bool]$Clipboard::SetHistoryItemAsContent($item) } catch { $done = $false }
-    if (-not $done) {
-      $view = $item.Content
-      $dp = [Windows.ApplicationModel.DataTransfer.DataPackage]::new()
-      $dp.RequestedOperation = [Windows.ApplicationModel.DataTransfer.DataPackageOperation]::Copy
-      if ($view.Contains($Formats::Bitmap) -and ($env:ANSFLOW_CLIP_KIND -eq 'image' -or -not $view.Contains($Formats::Text))) {
-        $ref = Await ($view.GetBitmapAsync()) ([Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime])
-        $dp.SetBitmap($ref)
-      } elseif ($view.Contains($Formats::Text)) {
-        $txt = Await ($view.GetTextAsync()) ([string])
-        $dp.SetText($txt)
-      } else {
-        Write-Output '{"ok":false,"error":"history item has no text or image"}'
-        exit 0
-      }
-      $Clipboard::SetContent($dp)
-      $Clipboard::Flush()
+    # Return the item CONTENT only. Go sets the clipboard itself with
+    # history-exclusion formats, so pasting never reorders history
+    # (SetHistoryItemAsContent/SetContent moved the item to 1st place).
+    $view = $item.Content
+    if ($view.Contains($Formats::Bitmap) -and ($env:ANSFLOW_CLIP_KIND -eq 'image' -or -not $view.Contains($Formats::Text))) {
+      $ref = Await ($view.GetBitmapAsync()) ([Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime])
+      $stream = Await ($ref.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime])
+      $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+      $fs = [System.IO.File]::Create($env:ANSFLOW_CLIP_TMP)
+      $net.CopyTo($fs)
+      $fs.Close()
+      $net.Close()
+      Write-Output (@{ ok = $true; kind = 'image'; path = $env:ANSFLOW_CLIP_TMP } | ConvertTo-Json -Compress)
+    } elseif ($view.Contains($Formats::Text)) {
+      $txt = Await ($view.GetTextAsync()) ([string])
+      Write-Output (@{ ok = $true; kind = 'text'; text = $txt } | ConvertTo-Json -Compress)
+    } else {
+      Write-Output '{"ok":false,"error":"history item has no text or image"}'
     }
-    Write-Output '{"ok":true}'
     exit 0
   }
   $out = @()
@@ -225,6 +231,9 @@ type winClipResult struct {
 	OK    bool          `json:"ok"`
 	Error string        `json:"error"`
 	Items []winClipItem `json:"items"`
+	Kind  string        `json:"kind"` // get mode: text | image
+	Text  string        `json:"text"`
+	Path  string        `json:"path"` // get mode image: temp file with image bytes
 }
 
 func parseWinClipResult(out []byte) (*winClipResult, error) {
@@ -243,7 +252,7 @@ func parseWinClipResult(out []byte) (*winClipResult, error) {
 }
 
 // runWinClip runs the hidden PowerShell helper with a hard timeout.
-func runWinClip(mode string, index int, id, kind string) (*winClipResult, error) {
+func runWinClip(mode string, index int, id, kind, tmpPath string) (*winClipResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe",
@@ -253,7 +262,8 @@ func runWinClip(mode string, index int, id, kind string) (*winClipResult, error)
 		"ANSFLOW_CLIP_MODE="+mode,
 		fmt.Sprintf("ANSFLOW_CLIP_INDEX=%d", index),
 		"ANSFLOW_CLIP_ID="+id,
-		"ANSFLOW_CLIP_KIND="+kind)
+		"ANSFLOW_CLIP_KIND="+kind,
+		"ANSFLOW_CLIP_TMP="+tmpPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -282,7 +292,7 @@ func (c *clipboardManager) windowsItems() []winClipItem {
 	}
 	c.cacheMu.Unlock()
 
-	res, err := runWinClip("list", 0, "", "")
+	res, err := runWinClip("list", 0, "", "", "")
 	var items []winClipItem
 	switch {
 	case err != nil:
@@ -312,13 +322,15 @@ func (c *clipboardManager) windowsItems() []winClipItem {
 }
 
 // pasteItem pastes Windows clipboard history[index] (0=latest, 1=2nd,
-// 2=3rd), text or image, into the foreground app.
+// 2=3rd), text or image, into the foreground app WITHOUT reordering
+// history: the helper returns the item content, Go sets the clipboard
+// with history-exclusion formats, sends Ctrl+V, then restores the
+// previous clipboard (also excluded). Paste latest goes through the
+// same path for consistency; the excluded set cannot reorder either.
 func (c *clipboardManager) pasteItem(index int) {
 	if index < 0 {
 		return
 	}
-	// Use the cached item's Id when fresh (popup selection), else the
-	// helper re-fetches history and picks by index at press time.
 	id, kind := "", ""
 	c.cacheMu.Lock()
 	if time.Since(c.cacheAt) < 2500*time.Millisecond && index < len(c.cacheItems) {
@@ -327,7 +339,14 @@ func (c *clipboardManager) pasteItem(index int) {
 	}
 	c.cacheMu.Unlock()
 
-	res, err := runWinClip("set", index, id, kind)
+	tmp, err := os.CreateTemp("", "ansflow-clip-*.bin")
+	tmpPath := ""
+	if err == nil {
+		tmpPath = tmp.Name()
+		tmp.Close()
+		defer os.Remove(tmpPath)
+	}
+	res, err := runWinClip("get", index, id, kind, tmpPath)
 	if err != nil || !res.OK {
 		reason := ""
 		if err != nil {
@@ -341,14 +360,85 @@ func (c *clipboardManager) pasteItem(index int) {
 		}
 		return
 	}
+	var content clipContent
+	if res.Kind == "image" {
+		data, rerr := os.ReadFile(res.Path)
+		if rerr != nil {
+			logf("winclip: paste item %d image read failed: %v", index+1, rerr)
+			return
+		}
+		dib, derr := encodeDIB(data)
+		if derr != nil {
+			logf("winclip: paste item %d image decode failed: %v", index+1, derr)
+			return
+		}
+		content.dib = dib
+		if len(data) > 8 && string(data[1:4]) == "PNG" {
+			content.png = data
+		}
+	} else {
+		content.text = &res.Text
+	}
+	prev := snapshotClipboard()
+	if !setClipboardExcluded(content) {
+		logf("winclip: paste item %d clipboard set failed", index+1)
+		return
+	}
+	c.suppressOwnChange()
+	seqAfter := clipboardSeq()
+	time.Sleep(60 * time.Millisecond)
+	sendShortcut(0x11, 'V')
+	logf("winclip: pasted Windows history item %d (order preserved)", index+1)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		if clipboardSeq() != seqAfter {
+			return // user copied something new meanwhile; leave it
+		}
+		if setClipboardExcluded(prev) {
+			c.suppressOwnChange()
+		} else {
+			logf("winclip: restore previous clipboard failed")
+		}
+	}()
+}
+
+func (c *clipboardManager) suppressOwnChange() {
 	c.mu.Lock()
 	c.ignoreSeq[clipboardSeq()] = true
 	c.suppressUntil = time.Now().Add(2 * time.Second)
 	c.mu.Unlock()
-	c.invalidateCache()
-	time.Sleep(60 * time.Millisecond)
-	sendShortcut(0x11, 'V')
-	logf("winclip: pasted Windows history item %d", index+1)
+}
+
+// encodeDIB converts PNG/JPEG/GIF bytes to a CF_DIB payload
+// (BITMAPINFOHEADER + 32bpp BGRA, bottom-up).
+func encodeDIB(data []byte) ([]byte, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("empty image")
+	}
+	out := make([]byte, 40+w*h*4)
+	le := binary.LittleEndian
+	le.PutUint32(out[0:], 40)             // biSize
+	le.PutUint32(out[4:], uint32(w))      // biWidth
+	le.PutUint32(out[8:], uint32(h))      // biHeight positive = bottom-up
+	le.PutUint16(out[12:], 1)             // biPlanes
+	le.PutUint16(out[14:], 32)            // biBitCount
+	le.PutUint32(out[16:], 0)             // biCompression BI_RGB
+	le.PutUint32(out[20:], uint32(w*h*4)) // biSizeImage
+	for y := 0; y < h; y++ {
+		srcY := b.Min.Y + (h - 1 - y)
+		for x := 0; x < w; x++ {
+			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, srcY)).(color.NRGBA)
+			o := 40 + (y*w+x)*4
+			out[o], out[o+1], out[o+2], out[o+3] = c.B, c.G, c.R, c.A
+		}
+	}
+	return out, nil
 }
 
 // historyPreview is the settings-page / popup list: Windows history items.

@@ -1,6 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
 	"testing"
 )
@@ -84,5 +89,52 @@ func TestParseWinClipResult(t *testing.T) {
 	}
 	if encodePS("Write-Output 1") == "" {
 		t.Fatal("encodePS empty")
+	}
+}
+
+func TestEncodeDIB(t *testing.T) {
+	// 2x2 PNG: top row red,green; bottom row blue,white
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	img.SetNRGBA(0, 0, color.NRGBA{255, 0, 0, 255})
+	img.SetNRGBA(1, 0, color.NRGBA{0, 255, 0, 255})
+	img.SetNRGBA(0, 1, color.NRGBA{0, 0, 255, 255})
+	img.SetNRGBA(1, 1, color.NRGBA{255, 255, 255, 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	dib, err := encodeDIB(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dib) != 40+16 {
+		t.Fatalf("dib len %d", len(dib))
+	}
+	le := binary.LittleEndian
+	if le.Uint32(dib[0:]) != 40 || le.Uint32(dib[4:]) != 2 || le.Uint32(dib[8:]) != 2 ||
+		le.Uint16(dib[14:]) != 32 || le.Uint32(dib[20:]) != 16 {
+		t.Fatalf("dib header %v", dib[:24])
+	}
+	// bottom-up: first pixel = bottom-left = blue -> BGRA 255,0,0,255
+	if dib[40] != 255 || dib[41] != 0 || dib[42] != 0 || dib[43] != 255 {
+		t.Fatalf("dib first pixel %v", dib[40:44])
+	}
+	// last pixel = top-right = green -> BGRA 0,255,0,255
+	if dib[52] != 0 || dib[53] != 255 || dib[54] != 0 {
+		t.Fatalf("dib last pixel %v", dib[52:56])
+	}
+	if _, err := encodeDIB([]byte("not an image")); err == nil {
+		t.Fatal("expected decode error")
+	}
+}
+
+func TestParseWinClipGet(t *testing.T) {
+	r, err := parseWinClipResult([]byte(`{"ok":true,"kind":"text","text":"hello 3rd"}`))
+	if err != nil || r.Kind != "text" || r.Text != "hello 3rd" {
+		t.Fatalf("parse get text %v %+v", err, r)
+	}
+	r, err = parseWinClipResult([]byte(`{"ok":true,"kind":"image","path":"C:\\tmp\\x.bin"}`))
+	if err != nil || r.Kind != "image" || r.Path == "" {
+		t.Fatalf("parse get image %v %+v", err, r)
 	}
 }

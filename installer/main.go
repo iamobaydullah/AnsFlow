@@ -17,7 +17,7 @@ import (
 //go:embed app.exe
 var appBytes []byte
 
-const version = "0.1.6"
+const version = "0.1.7"
 
 var (
 	user32       = syscall.NewLazyDLL("user32.dll")
