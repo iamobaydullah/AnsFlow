@@ -244,3 +244,58 @@ func TestClipStoreTrimKeepsPinned(t *testing.T) {
 		t.Fatal("pinned dropped by trim")
 	}
 }
+
+func TestSyncDoesNotImportUnknownItems(t *testing.T) {
+	store := []clipStoreItem{{Kind: "text", Text: "mine", Hash: clipHash("text", []byte("mine"))}}
+	win := []winClipItem{
+		{ID: "w1", Kind: "text", Text: "mine"},
+		{ID: "w2", Kind: "text", Text: "http://localhost/a3.html"}, // old/pinned: must NOT import
+		{ID: "w3", Kind: "image"},
+	}
+	out, _ := reconcileWithWindows(store, win)
+	if len(out) != 1 || out[0].Text != "mine" || out[0].WinID != "w1" {
+		t.Fatalf("sync imported unknown items or failed to link: %+v", out)
+	}
+	// Deleted/cleared in Windows: unpinned linked item drops, pinned stays.
+	store = []clipStoreItem{
+		{Hash: "a", WinID: "gone"},
+		{Hash: "b", WinID: "gone2", Pinned: true},
+		{Hash: "c"}, // unlinked local stays
+	}
+	out, changed := reconcileWithWindows(store, nil)
+	if !changed || len(out) != 2 || out[0].Hash != "b" || out[1].Hash != "c" {
+		t.Fatalf("reconcile delete wrong: %+v", out)
+	}
+}
+
+func TestHideBlocklistAndFreshCopy(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	c := &clipboardManager{hidden: map[string]bool{}}
+	it := clipStoreItem{Kind: "text", Text: "http://localhost/a3.html",
+		Hash: clipHash("text", []byte("http://localhost/a3.html"))}
+	c.addFreshToStore(it)
+	if len(c.store) != 1 {
+		t.Fatalf("add failed: %+v", c.store)
+	}
+	c.hideItem(c.store[0].ID)
+	if len(c.store) != 0 {
+		t.Fatalf("hide did not remove: %+v", c.store)
+	}
+	// Automatic re-add (sync path) is blocked by the blocklist.
+	c.addToStore(it)
+	if len(c.store) != 0 {
+		t.Fatalf("hidden item came back via addToStore: %+v", c.store)
+	}
+	// Blocklist persists across reload.
+	c2 := &clipboardManager{}
+	c2.loadStore()
+	c2.addToStore(it)
+	if len(c2.store) != 0 {
+		t.Fatalf("hidden item came back after reload: %+v", c2.store)
+	}
+	// A fresh manual copy un-hides and shows again.
+	c2.addFreshToStore(it)
+	if len(c2.store) != 1 {
+		t.Fatalf("fresh copy should un-hide: %+v", c2.store)
+	}
+}

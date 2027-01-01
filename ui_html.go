@@ -71,9 +71,9 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 <p class="muted">Click a control's action to change it. Paste 2nd / 3rd clipboard item can be added to any mouse button or keyboard key.</p>
 </div>
 
-<h2>Clipboard (AnsFlow, synced with Windows)</h2>
+<h2>Clipboard (AnsFlow)</h2>
 <div class="card">
-<p class="muted">Synced with this PC's Windows clipboard history. Paste 2nd/3rd and the Win+V list paste from here, images included. Clear all keeps pinned items in both AnsFlow and Windows. Between PCs only the latest copy syncs.</p>
+<p class="muted">Only copies made while AnsFlow runs appear here - old Windows history and Windows-pinned items stay out. Paste 2nd/3rd and the Win+V list paste from here, images included. Hide removes an item from AnsFlow only (Windows keeps it) and it will not come back. Clear all keeps pinned items in both AnsFlow and Windows. Between PCs only the latest copy syncs.</p>
 <p><button onclick="clipAction('clear','')">Clear all (keep pinned)</button></p>
 <div id="clip"></div>
 </div>
@@ -126,6 +126,7 @@ function render(){
  renderControls();
  clip.innerHTML=(S.clipboard||[]).length?S.clipboard.map((c,i)=>'<div class="row"><div>'+(i+1)+'</div><div class="name clip">'+(c.pinned?'📌 ':'')+esc(c.preview)+'</div>'+
   '<button onclick="clipAction(\'pin\',\''+c.id+'\')">'+(c.pinned?'Unpin':'Pin')+'</button>'+
+  '<button onclick="clipAction(\'hide\',\''+c.id+'\')">Hide</button>'+
   '<button onclick="clipAction(\'delete\',\''+c.id+'\')">Delete</button></div>').join('')
   :'<span class="muted">Copy some text or an image, it will show here.</span>';
 }

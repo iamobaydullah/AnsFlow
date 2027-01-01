@@ -1,8 +1,10 @@
 package main
 
-// AnsFlow clipboard store (v0.2.0, user's design): AnsFlow keeps its OWN
-// persistent clipboard per PC, synced with that PC's Windows clipboard
-// history. Paste latest/2nd/3rd and the Win+V popup paste FROM THIS
+// AnsFlow clipboard store (v0.2.1, user's design): AnsFlow keeps its OWN
+// persistent clipboard per PC. Only copies made while AnsFlow runs enter
+// the store — pre-existing Windows history (incl. Windows-pinned items,
+// which WinRT cannot identify) is never imported. Windows history poll
+// only links known items and drops ones deleted/cleared in Windows. Paste latest/2nd/3rd and the Win+V popup paste FROM THIS
 // STORE (text and image), never a per-paste Windows history fetch.
 // Between PCs only the latest copy syncs (switch-time text transfer).
 //
@@ -46,23 +48,41 @@ func clipImageDir() string {
 	return d
 }
 
+type clipStoreFile struct {
+	Items  []clipStoreItem `json:"items"`
+	Hidden []string        `json:"hidden,omitempty"` // hashes hidden by user
+}
+
 func (c *clipboardManager) loadStore() {
 	data, err := os.ReadFile(clipStorePath())
 	if err != nil {
 		return
 	}
 	var items []clipStoreItem
-	if json.Unmarshal(data, &items) == nil {
-		c.storeMu.Lock()
-		c.store = items
-		c.storeMu.Unlock()
-		logf("clipboard: store loaded, %d items", len(items))
+	var hidden []string
+	var f clipStoreFile
+	if json.Unmarshal(data, &f) == nil && f.Items != nil {
+		items, hidden = f.Items, f.Hidden
+	} else if json.Unmarshal(data, &items) != nil { // legacy v0.2.0 array
+		return
 	}
+	c.storeMu.Lock()
+	c.store = items
+	c.hidden = map[string]bool{}
+	for _, h := range hidden {
+		c.hidden[h] = true
+	}
+	c.storeMu.Unlock()
+	logf("clipboard: store loaded, %d items, %d hidden", len(items), len(hidden))
 }
 
 // saveStoreLocked persists; caller holds storeMu.
 func (c *clipboardManager) saveStoreLocked() {
-	data, err := json.MarshalIndent(c.store, "", " ")
+	hidden := make([]string, 0, len(c.hidden))
+	for h := range c.hidden {
+		hidden = append(hidden, h)
+	}
+	data, err := json.MarshalIndent(clipStoreFile{Items: c.store, Hidden: hidden}, "", " ")
 	if err != nil {
 		return
 	}
@@ -141,14 +161,29 @@ func trimStore(items []clipStoreItem) []clipStoreItem {
 	return out
 }
 
+// addToStore inserts an item unless the user hid its hash. Automatic
+// paths (sync) must use this so hidden items never come back.
 func (c *clipboardManager) addToStore(it clipStoreItem) {
 	if it.Time == 0 {
 		it.Time = time.Now().UnixMilli()
 	}
 	c.storeMu.Lock()
+	if c.hidden[it.Hash] {
+		c.storeMu.Unlock()
+		return
+	}
 	c.store = trimStore(upsertFront(c.store, it))
 	c.saveStoreLocked()
 	c.storeMu.Unlock()
+}
+
+// addFreshToStore is for a real new copy (user copied again, or latest
+// arrived from the other PC): a fresh copy un-hides the content.
+func (c *clipboardManager) addFreshToStore(it clipStoreItem) {
+	c.storeMu.Lock()
+	delete(c.hidden, it.Hash)
+	c.storeMu.Unlock()
+	c.addToStore(it)
 }
 
 // captureCurrent reads the live Win32 clipboard (text or image) into the
@@ -156,7 +191,7 @@ func (c *clipboardManager) addToStore(it clipStoreItem) {
 func (c *clipboardManager) captureCurrent() {
 	snap := snapshotClipboard()
 	if snap.text != nil && strings.TrimSpace(*snap.text) != "" {
-		c.addToStore(clipStoreItem{Kind: "text", Text: *snap.text,
+		c.addFreshToStore(clipStoreItem{Kind: "text", Text: *snap.text,
 			Hash: clipHash("text", []byte(*snap.text))})
 		return
 	}
@@ -178,16 +213,47 @@ func (c *clipboardManager) addImageBytes(data []byte, kind, winID string) {
 			return
 		}
 	}
-	c.addToStore(clipStoreItem{Kind: "image", ImageFile: name, ImageKind: kind,
+	c.addFreshToStore(clipStoreItem{Kind: "image", ImageFile: name, ImageKind: kind,
 		Hash: hash, WinID: winID})
 }
 
 // ---- Windows history sync ----
 
-// syncFromWindows diffs the Windows history list against the store:
-// new items import (image bytes fetched once), items deleted/cleared in
-// Windows disappear here too unless pinned. Order: store order wins,
-// new Windows items prepend in Windows order.
+// reconcileWithWindows links known store items to Windows history ids
+// and drops unpinned linked items deleted/cleared in Windows. It NEVER
+// adds items: unknown Windows history entries (old copies, Windows-
+// pinned items) stay out of AnsFlow. Pure function for tests.
+func reconcileWithWindows(store []clipStoreItem, win []winClipItem) ([]clipStoreItem, bool) {
+	winIDs := map[string]bool{}
+	for _, w := range win {
+		winIDs[w.ID] = true
+	}
+	changed := false
+	byHash := map[string]int{}
+	for i, it := range store {
+		byHash[it.Hash] = i
+	}
+	for _, w := range win {
+		if w.Kind == "text" && w.Text != "" {
+			if i, ok := byHash[clipHash("text", []byte(w.Text))]; ok && store[i].WinID == "" {
+				store[i].WinID = w.ID
+				changed = true
+			}
+		}
+	}
+	kept := make([]clipStoreItem, 0, len(store))
+	for _, it := range store {
+		if it.WinID != "" && !winIDs[it.WinID] && !it.Pinned {
+			changed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	return kept, changed
+}
+
+// syncFromWindows polls Windows history ONLY to reconcile items AnsFlow
+// already has (link ids, notice delete/clear there). No import.
 func (c *clipboardManager) syncFromWindows() {
 	res, err := runWinClip("list", 0, "", "", "")
 	if err != nil || !res.OK {
@@ -204,106 +270,17 @@ func (c *clipboardManager) syncFromWindows() {
 		return
 	}
 	c.lastSyncErr = ""
-	winIDs := map[string]bool{}
-	for _, w := range res.Items {
-		winIDs[w.ID] = true
-	}
 	c.storeMu.Lock()
-	knownWin := map[string]bool{}
-	knownHash := map[string]int{}
-	for i, it := range c.store {
-		if it.WinID != "" {
-			knownWin[it.WinID] = true
-		}
-		knownHash[it.Hash] = i
-	}
-	changed := false
-	// Link locally captured items to Windows ids by text hash.
-	for _, w := range res.Items {
-		if w.Kind == "text" && w.Text != "" {
-			h := clipHash("text", []byte(w.Text))
-			if i, ok := knownHash[h]; ok && c.store[i].WinID == "" {
-				c.store[i].WinID = w.ID
-				knownWin[w.ID] = true
-				changed = true
-			}
-		}
-	}
-	// Remove unpinned linked items that vanished from Windows
-	// (deleted or cleared there). Pinned and unlinked local items stay.
-	kept := c.store[:0]
-	kept = nil
-	for _, it := range c.store {
-		if it.WinID != "" && !winIDs[it.WinID] && !it.Pinned {
-			changed = true
-			continue
-		}
-		kept = append(kept, it)
-	}
-	c.store = kept
-	c.storeMu.Unlock()
-
-	// Import new Windows items (oldest of the new batch first so the
-	// final front order matches Windows newest-first).
-	var fresh []winClipItem
-	for _, w := range res.Items {
-		if !knownWin[w.ID] && w.Kind != "other" {
-			fresh = append(fresh, w)
-		}
-	}
-	for i := len(fresh) - 1; i >= 0; i-- {
-		w := fresh[i]
-		if w.Kind == "text" {
-			if w.Text != "" {
-				c.addToStore(clipStoreItem{Kind: "text", Text: w.Text, WinID: w.ID,
-					Hash: clipHash("text", []byte(w.Text))})
-				changed = true
-			}
-			continue
-		}
-		// image: fetch bytes once via helper get
-		tmp, terr := os.CreateTemp("", "ansflow-clip-*.bin")
-		if terr != nil {
-			continue
-		}
-		tmpPath := tmp.Name()
-		tmp.Close()
-		gres, gerr := runWinClip("get", 0, w.ID, "image", tmpPath)
-		if gerr == nil && gres.OK && gres.Kind == "image" {
-			if data, rerr := os.ReadFile(tmpPath); rerr == nil && len(data) > 0 {
-				kind := "png"
-				if len(data) > 3 && data[0] == 0xFF && data[1] == 0xD8 {
-					kind = "jpg"
-				} else if len(data) > 3 && string(data[:3]) == "GIF" {
-					kind = "gif"
-				}
-				c.addImageBytes(data, kind, w.ID)
-				changed = true
-			}
-		} else {
-			reason := ""
-			if gerr != nil {
-				reason = gerr.Error()
-			} else {
-				reason = gres.Error
-			}
-			logf("winclip: image import failed: %s", reason)
-			// Placeholder so we don't retry every poll; paste will
-			// report it. Hash by WinID keeps it unique.
-			c.addToStore(clipStoreItem{Kind: "image", WinID: w.ID,
-				Hash: clipHash("image-winid", []byte(w.ID))})
-		}
-		os.Remove(tmpPath)
-	}
+	kept, changed := reconcileWithWindows(c.store, res.Items)
 	if changed {
-		c.storeMu.Lock()
-		c.store = trimStore(c.store)
+		c.store = kept
 		c.saveStoreLocked()
-		c.storeMu.Unlock()
 	}
+	c.storeMu.Unlock()
 }
 
-// syncLoop polls Windows history; captureCurrent covers new copies fast.
+// syncLoop polls Windows history for delete/clear reconciliation only;
+// captureCurrent covers new copies fast. Nothing is imported.
 func (c *clipboardManager) syncLoop() {
 	time.Sleep(2 * time.Second)
 	c.syncFromWindows()
@@ -349,6 +326,28 @@ func (c *clipboardManager) deleteItem(id string) {
 			}
 		}()
 	}
+}
+
+// hideItem removes an item from AnsFlow only (Windows history untouched)
+// and blocklists its hash so sync/capture never brings it back. Copying
+// the same content again manually un-hides it (fresh copy wins).
+func (c *clipboardManager) hideItem(id string) {
+	c.storeMu.Lock()
+	if c.hidden == nil {
+		c.hidden = map[string]bool{}
+	}
+	out := make([]clipStoreItem, 0, len(c.store))
+	for _, it := range c.store {
+		if it.ID == id {
+			c.hidden[it.Hash] = true
+			logf("clipboard: item hidden in AnsFlow only (Windows untouched)")
+			continue
+		}
+		out = append(out, it)
+	}
+	c.store = out
+	c.saveStoreLocked()
+	c.storeMu.Unlock()
 }
 
 // clearAll clears unpinned items in AnsFlow AND Windows history

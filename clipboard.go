@@ -25,7 +25,7 @@ import (
 	"unicode/utf16"
 )
 
-// Clipboard v0.2.0 (user design): AnsFlow keeps its OWN persistent store
+// Clipboard v0.2.1 (user design): AnsFlow keeps its OWN persistent store
 // per PC (clipstore.go), synced with that PC's Windows clipboard history
 // incl. pinned items surviving clear. Paste latest/2nd/3rd + Win+V popup
 // paste FROM THE STORE. Between PCs only the latest copy syncs
@@ -41,6 +41,7 @@ type clipboardManager struct {
 
 	storeMu     sync.Mutex
 	store       []clipStoreItem
+	hidden      map[string]bool // hashes hidden by user: never auto re-import
 	lastSyncErr string
 
 	pasteMu      sync.Mutex // serializes paste actions in press order
@@ -69,7 +70,8 @@ func (c *clipboardManager) run() {
 		c.lastCopiedHash = hashText(txt)
 		c.mu.Unlock()
 	}
-	c.captureCurrent()
+	// No startup capture: only copies made while AnsFlow runs enter the
+	// store, so pre-existing Windows history (incl. pinned items) stays out.
 	for {
 		time.Sleep(300 * time.Millisecond)
 		seq := clipboardSeq()
@@ -108,7 +110,7 @@ func (c *clipboardManager) setFromPeer(txt string) {
 		c.suppressUntil = time.Now().Add(2 * time.Second)
 		c.copiedSinceMove = false
 		c.mu.Unlock()
-		c.addToStore(clipStoreItem{Kind: "text", Text: txt,
+		c.addFreshToStore(clipStoreItem{Kind: "text", Text: txt,
 			Hash: clipHash("text", []byte(txt))})
 		logf("clipboard: received latest copy from other PC (%d chars)", len(txt))
 	}

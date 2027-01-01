@@ -304,7 +304,7 @@ func (u *uiServer) updateInstall(w http.ResponseWriter, r *http.Request) {
 
 func (u *uiServer) clipboardAction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Action string `json:"action"` // pin | delete | clear
+		Action string `json:"action"` // pin | hide | delete | clear
 		ID     string `json:"id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
@@ -314,6 +314,8 @@ func (u *uiServer) clipboardAction(w http.ResponseWriter, r *http.Request) {
 	switch in.Action {
 	case "pin":
 		u.app.clip.togglePin(in.ID)
+	case "hide":
+		u.app.clip.hideItem(in.ID)
 	case "delete":
 		u.app.clip.deleteItem(in.ID)
 	case "clear":
