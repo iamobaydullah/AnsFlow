@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseShortcut(t *testing.T) {
@@ -157,5 +159,38 @@ func TestWinClipScriptTraps(t *testing.T) {
 	if !strings.Contains(winClipScript, "DataReader") ||
 		!strings.Contains(winClipScript, "CopyToByteArray") {
 		t.Fatal("winclip script image read path missing")
+	}
+}
+
+func TestDedupeMediaPress(t *testing.T) {
+	now := time.Now()
+	if !shouldExecute("key:VOLUME_UP", "paste1", now) {
+		t.Fatal("first press must execute")
+	}
+	if shouldExecute("key:VOLUME_UP", "paste1", now.Add(200*time.Millisecond)) {
+		t.Fatal("duplicate within 700ms must be deduped")
+	}
+	if !shouldExecute("key:VOLUME_UP", "paste1", now.Add(900*time.Millisecond)) {
+		t.Fatal("press after window must execute")
+	}
+	if !shouldExecute("mouse:back", "paste1", now) || !shouldExecute("mouse:back", "paste1", now) {
+		t.Fatal("non-media controls are not deduped")
+	}
+	if fnFallbackControl(0x79) != "key:MUTE" || fnFallbackControl(0x7A) != "key:VOLUME_DOWN" ||
+		fnFallbackControl(0x7B) != "key:VOLUME_UP" || fnFallbackControl(0x41) != "" {
+		t.Fatal("Fn fallback map")
+	}
+}
+
+func TestWinClipNoDispose(t *testing.T) {
+	if strings.Contains(winClipScript, ".Dispose()") {
+		t.Fatal("winclip script must not call Dispose on WinRT COM objects")
+	}
+}
+
+func TestEmbeddedIconData(t *testing.T) {
+	raw, err := base64.StdEncoding.DecodeString(iconPNG64)
+	if err != nil || len(raw) < 100 || string(raw[1:4]) != "PNG" {
+		t.Fatalf("embedded icon png bad: %v %d", err, len(raw))
 	}
 }

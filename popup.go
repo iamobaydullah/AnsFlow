@@ -40,7 +40,10 @@ func (a *app) showClipPopup() {
 	clipPrevFocus = fg
 	hInstance, _, _ := pGetModuleHandleW.Call(0)
 	className := u16("AnsFlowClipClass")
-	icon, _, _ := pLoadIconW.Call(hInstance, 1)
+	icon := embeddedIcon()
+	if icon == 0 {
+		icon, _, _ = pLoadIconW.Call(hInstance, 1)
+	}
 	cursor, _, _ := pLoadCursorW.Call(0, 32512)
 	wc := wndClassEx{
 		CbSize:        uint32(unsafe.Sizeof(wndClassEx{})),

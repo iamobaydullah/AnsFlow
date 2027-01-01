@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -39,6 +40,9 @@ type clipboardManager struct {
 	cacheMu    sync.Mutex
 	cacheItems []winClipItem
 	cacheAt    time.Time
+
+	pasteMu      sync.Mutex // serializes paste actions in press order
+	pastePending int32      // queued+running pastes, capped
 }
 
 func newClipboardManager() *clipboardManager {
@@ -202,8 +206,11 @@ try {
           $bytes = $null
           [Windows.Security.Cryptography.CryptographicBuffer]::CopyToByteArray($buf, [ref]$bytes)
           [System.IO.File]::WriteAllBytes($env:ANSFLOW_CLIP_TMP, $bytes)
-        } finally { $reader.Dispose() }
-      } finally { $stream.Dispose() }
+        } catch { throw }
+      } catch { throw }
+      # No Dispose/Close on WinRT COM objects: PS5.1 wraps them as
+      # __ComObject without Dispose (user log v0.1.8) and cleanup
+      # failure must never fail the get. Process exits right after.
       Write-Output (@{ ok = $true; kind = 'image'; path = $env:ANSFLOW_CLIP_TMP } | ConvertTo-Json -Compress)
     } elseif ($view.Contains($Formats::Text)) {
       $txt = Await ($view.GetTextAsync()) ([string])
@@ -347,6 +354,16 @@ func (c *clipboardManager) pasteItem(index int) {
 	if index < 0 {
 		return
 	}
+	// Serialize: helper fetch takes ~1s; without this, keys pressed in
+	// sequence interleave and mapping looks shifted (user v0.1.8).
+	if atomic.AddInt32(&c.pastePending, 1) > 4 {
+		atomic.AddInt32(&c.pastePending, -1)
+		logf("winclip: paste queue full, dropping item %d", index+1)
+		return
+	}
+	defer atomic.AddInt32(&c.pastePending, -1)
+	c.pasteMu.Lock()
+	defer c.pasteMu.Unlock()
 	id, kind := "", ""
 	c.cacheMu.Lock()
 	if time.Since(c.cacheAt) < 2500*time.Millisecond && index < len(c.cacheItems) {
@@ -405,17 +422,14 @@ func (c *clipboardManager) pasteItem(index int) {
 	time.Sleep(60 * time.Millisecond)
 	sendShortcut(0x11, 'V')
 	logf("winclip: pasted Windows history item %d (order preserved)", index+1)
-	go func() {
-		time.Sleep(400 * time.Millisecond)
-		if clipboardSeq() != seqAfter {
-			return // user copied something new meanwhile; leave it
-		}
+	time.Sleep(400 * time.Millisecond)
+	if clipboardSeq() == seqAfter {
 		if setClipboardExcluded(prev) {
 			c.suppressOwnChange()
 		} else {
 			logf("winclip: restore previous clipboard failed")
 		}
-	}()
+	} // else user copied something new meanwhile; leave it
 }
 
 func (c *clipboardManager) suppressOwnChange() {

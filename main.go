@@ -308,12 +308,46 @@ func (a *app) checkBattery(dev *hidDevice) {
 	}
 }
 
+var mediaControls = map[string]bool{
+	"key:VOLUME_UP": true, "key:VOLUME_DOWN": true, "key:MUTE": true,
+	"key:PLAY_PAUSE": true, "key:NEXT_TRACK": true, "key:PREV_TRACK": true,
+}
+
+var (
+	dedupeMu   sync.Mutex
+	dedupeLast = map[string]time.Time{}
+)
+
+// shouldExecute dedupes one physical media-key press arriving via two
+// paths (HID divert + F-key hook both fired for Volume up, v0.1.8 log).
+func shouldExecute(control, action string, now time.Time) bool {
+	if !mediaControls[control] {
+		return true
+	}
+	key := control + "|" + action
+	dedupeMu.Lock()
+	defer dedupeMu.Unlock()
+	if last, ok := dedupeLast[key]; ok && now.Sub(last) < 700*time.Millisecond {
+		return false
+	}
+	dedupeLast[key] = now
+	return true
+}
+
+func (a *app) executeControl(control string, assign Assignment) {
+	if !shouldExecute(control, assign.Action, time.Now()) {
+		logf("dedupe: %s action=%s duplicate press ignored", control, assign.Action)
+		return
+	}
+	a.executeAction(assign)
+}
+
 func (a *app) handleControl(control string) {
 	assign, ok := a.settings.assignmentFor(control, foregroundExe())
 	if !ok {
 		return
 	}
-	a.executeAction(assign)
+	a.executeControl(control, assign)
 }
 
 func (a *app) executeAction(as Assignment) {
@@ -487,7 +521,10 @@ func (a *app) messageLoop() {
 	globalApp = a
 	hInstance, _, _ := pGetModuleHandleW.Call(0)
 	className := u16("AnsFlowTrayClass")
-	icon, _, _ := pLoadIconW.Call(hInstance, 1) // own icon resource
+	icon := embeddedIcon() // 2C logo, embedded so source-only builds carry it
+	if icon == 0 {
+		icon, _, _ = pLoadIconW.Call(hInstance, 1)
+	}
 	if icon == 0 {
 		icon, _, _ = pLoadIconW.Call(0, 32512) // IDI_APPLICATION
 	}
@@ -714,6 +751,19 @@ func controlForVK(vk uint32) string {
 	return ""
 }
 
+// fnFallbackControl maps MX Keys Fn-row F10/F11/F12 to media controls.
+func fnFallbackControl(vk uint32) string {
+	switch vk {
+	case 0x79:
+		return "key:MUTE"
+	case 0x7A:
+		return "key:VOLUME_DOWN"
+	case 0x7B:
+		return "key:VOLUME_UP"
+	}
+	return ""
+}
+
 func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 	if code >= 0 && globalApp != nil {
 		hs := (*kbdllHook)(unsafe.Pointer(lParam))
@@ -728,6 +778,11 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 					if _, ok := globalApp.settings.assignmentFor(control, foregroundExe()); ok {
 						return 1
 					}
+					if fb := fnFallbackControl(hs.VkCode); fb != "" {
+						if _, ok := globalApp.settings.assignmentFor(fb, foregroundExe()); ok {
+							return 1
+						}
+					}
 				}
 			}
 			if wParam == 0x0100 || wParam == 0x0104 { // key down
@@ -741,9 +796,12 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 				// Fn-lock fallback: MX Keys volume keys may arrive as
 				// F11/F12. If that F key has no own assignment but the
 				// volume key does, treat it as the volume key.
-				if hs.VkCode == 0x7A || hs.VkCode == 0x7B {
-					vol := "key:VOLUME_DOWN"
-					if hs.VkCode == 0x7B {
+				if hs.VkCode == 0x79 || hs.VkCode == 0x7A || hs.VkCode == 0x7B {
+					// F10=Mute, F11=Volume down, F12=Volume up (MX Keys Fn row)
+					vol := "key:MUTE"
+					if hs.VkCode == 0x7A {
+						vol = "key:VOLUME_DOWN"
+					} else if hs.VkCode == 0x7B {
 						vol = "key:VOLUME_UP"
 					}
 					if _, own := globalApp.settings.assignmentFor(control, foregroundExe()); !own {
@@ -764,7 +822,7 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 								lastVKLog[hs.VkCode] = time.Now()
 								logf("key hook: vk=0x%02X control=%s action=%s", hs.VkCode, control, assign.Action)
 							}
-							go globalApp.executeAction(assign)
+							go globalApp.executeControl(control, assign)
 						}
 						return 1
 					}
