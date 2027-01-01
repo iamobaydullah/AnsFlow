@@ -319,6 +319,23 @@ var (
 	hookLast   = map[string]time.Time{} // hook-path executions
 )
 
+// canonicalControl maps raw HID ids of media keys (hid:00e8) to the
+// key: id (key:VOLUME_DOWN) so hook and HID events for the same
+// physical key share one dedupe slot and one assignment lookup,
+// whichever id form the user assigned (v0.2.2 log: VOLUME_DOWN
+// duplicated with no control log line, Mute never appeared).
+func canonicalControl(control string) string {
+	if strings.HasPrefix(control, "hid:") {
+		var cid uint64
+		if _, err := fmt.Sscanf(control[4:], "%x", &cid); err == nil {
+			if alias := mediaControlForCID(uint16(cid)); alias != "" {
+				return alias
+			}
+		}
+	}
+	return control
+}
+
 // One physical media-key press can arrive via BOTH the keyboard hook
 // (F11/F12/VK, fast) and the HID++ divert event (seen ~2s later on the
 // user's PC, v0.2.1 log: hook paste1 at 16:04:14, HID paste1 again at
@@ -328,12 +345,22 @@ var (
 // presses (e.g. Mute, which may never reach the hook) execute normally,
 // deduped at 700ms against other HID events.
 func shouldExecuteFrom(control, action, source string, now time.Time) bool {
+	control = canonicalControl(control)
 	if !mediaControls[control] {
 		return true
 	}
 	dedupeMu.Lock()
 	defer dedupeMu.Unlock()
 	if source == "hook" {
+		// Bounce/auto-repeat guard: a second hook event for the same
+		// key+action within 400ms is the same press (v0.2.2 log
+		// VOLUME_DOWN pasted item 2 twice, second with no log line
+		// because hook logging was throttled). Intentional repeats
+		// slower than that still execute.
+		if last, ok := hookLast[control+"|"+action]; ok && now.Sub(last) < 400*time.Millisecond {
+			return false
+		}
+		hookLast[control+"|"+action] = now
 		hookLast[control] = now
 		return true
 	}
@@ -365,6 +392,7 @@ func (a *app) executeControl(control string, assign Assignment) {
 }
 
 func (a *app) handleControl(control string) {
+	control = canonicalControl(control)
 	assign, ok := a.settings.assignmentFor(control, foregroundExe())
 	if !ok {
 		// The user may have assigned the raw hid:00e7 control instead of
@@ -857,10 +885,7 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 						}
 					}
 					if !ok && (mediaControls[control] || fnFallbackControl(hs.VkCode) != "") {
-						if time.Since(lastVKLog[hs.VkCode]) > 5*time.Second {
-							lastVKLog[hs.VkCode] = time.Now()
-							logf("key hook: vk=0x%02X control=%s no assignment", hs.VkCode, control)
-						}
+						logf("key hook: vk=0x%02X control=%s no assignment", hs.VkCode, control)
 					}
 					if ok {
 						// debounce auto-repeat: one action per physical press
@@ -869,7 +894,9 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 						keyHeld[hs.VkCode] = true
 						keyHeldMu.Unlock()
 						if !held {
-							if time.Since(lastVKLog[hs.VkCode]) > 5*time.Second {
+							if mediaControls[control] || fnFallbackControl(hs.VkCode) != "" {
+								logf("key hook: vk=0x%02X control=%s action=%s", hs.VkCode, control, assign.Action)
+							} else if time.Since(lastVKLog[hs.VkCode]) > 5*time.Second {
 								lastVKLog[hs.VkCode] = time.Now()
 								logf("key hook: vk=0x%02X control=%s action=%s", hs.VkCode, control, assign.Action)
 							}

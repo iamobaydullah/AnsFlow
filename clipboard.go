@@ -25,7 +25,7 @@ import (
 	"unicode/utf16"
 )
 
-// Clipboard v0.2.2 (user design): AnsFlow keeps its OWN persistent store
+// Clipboard v0.2.3 (user design): AnsFlow keeps its OWN persistent store
 // per PC (clipstore.go), synced with that PC's Windows clipboard history
 // incl. pinned items surviving clear. Paste latest/2nd/3rd + Win+V popup
 // paste FROM THE STORE. Between PCs only the latest copy syncs

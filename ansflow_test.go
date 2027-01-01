@@ -194,6 +194,28 @@ func TestDedupeMediaPress(t *testing.T) {
 	if !shouldExecute("mouse:back", "paste1", now) || !shouldExecute("mouse:back", "paste1", now) {
 		t.Fatal("non-media controls are not deduped")
 	}
+	// Canonical ids: hid:00e8/hid:00e7 share dedupe slot with key: ids.
+	if canonicalControl("hid:00e8") != "key:VOLUME_DOWN" || canonicalControl("hid:00e7") != "key:MUTE" ||
+		canonicalControl("hid:00c3") != "hid:00c3" || canonicalControl("key:MUTE") != "key:MUTE" {
+		t.Fatal("canonicalControl")
+	}
+	down := base.Add(2 * time.Hour)
+	if !shouldExecuteFrom("key:VOLUME_DOWN", "paste2", "hook", down) {
+		t.Fatal("down hook must execute")
+	}
+	if shouldExecuteFrom("hid:00e8", "paste2", "hid", down.Add(2*time.Second)) {
+		t.Fatal("down HID duplicate (hid id) must be ignored")
+	}
+	if shouldExecuteFrom("key:VOLUME_DOWN", "paste2", "hook", down.Add(200*time.Millisecond)) {
+		t.Fatal("down hook bounce within 400ms must be ignored")
+	}
+	mute := base.Add(3 * time.Hour)
+	if !shouldExecuteFrom("hid:00e7", "paste3", "hid", mute) {
+		t.Fatal("mute HID press must execute")
+	}
+	if shouldExecuteFrom("key:MUTE", "paste3", "hid", mute.Add(200*time.Millisecond)) {
+		t.Fatal("mute duplicate across id forms must be ignored")
+	}
 	if fnFallbackControl(0x79) != "key:MUTE" || fnFallbackControl(0x7A) != "key:VOLUME_DOWN" ||
 		fnFallbackControl(0x7B) != "key:VOLUME_UP" || fnFallbackControl(0x41) != "" {
 		t.Fatal("Fn fallback map")
