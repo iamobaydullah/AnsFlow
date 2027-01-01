@@ -1,7 +1,7 @@
 package main
 
 // Manual update check only (user: no auto-check). Reads GitHub Releases
-// latest for obaudullah/AnsFlow and downloads the AnsFlowSetup*.exe asset.
+// latest for iamobaydullah/AnsFlow and downloads the AnsFlowSetup*.exe asset.
 
 import (
 	"encoding/json"
@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const updateAPI = "https://api.github.com/repos/obaudullah/AnsFlow/releases/latest"
+const updateAPI = "https://api.github.com/repos/iamobaydullah/AnsFlow/releases/latest"
 
 type updateInfo struct {
 	Version string `json:"version"`
@@ -89,7 +89,7 @@ func checkUpdate() (*updateInfo, bool, error) {
 	if info.URL == "" {
 		return nil, false, fmt.Errorf("release-e setup file nai")
 	}
-	if !strings.HasPrefix(info.URL, "https://github.com/obaudullah/AnsFlow/") {
+	if !strings.HasPrefix(info.URL, "https://github.com/iamobaydullah/AnsFlow/") {
 		return nil, false, fmt.Errorf("update URL GitHub repo-r baire, nirapottar jonno bondho")
 	}
 	return &info, versionNewer(info.Version, version), nil
