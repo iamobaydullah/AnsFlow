@@ -546,14 +546,16 @@ func (dm *deviceManager) setupDevice(dev *hidDevice) {
 					continue
 				}
 				id := fmt.Sprintf("hid:%04x", cid)
-				controls = append(controls, ControlDef{id, cidName(cid, dev.Kind), group})
+				if mediaControlForCID(cid) == "" {
+					controls = append(controls, ControlDef{id, cidName(cid, dev.Kind), group})
+				}
 				cids[id] = cid
 			}
 			dm.mu.Lock()
 			dev.Controls = controls
 			dev.controlCIDs = cids
 			dm.mu.Unlock()
-			logf("hidpp: %s has %d divertable controls", dev.Kind, len(controls))
+			logf("hidpp: %s has %d divertable controls, cids=%v", dev.Kind, len(controls), cids)
 		}
 	}
 	// Always know the MX Master 4 special CIDs even if enumeration missed
@@ -564,6 +566,14 @@ func (dm *deviceManager) setupDevice(dev *hidDevice) {
 	}
 	if dev.Kind == "mouse" {
 		for id, cid := range map[string]uint16{"hid:00c3": 0x00C3, "hid:00c4": 0x00C4, "hid:01a0": 0x01A0} {
+			if _, ok := dev.controlCIDs[id]; !ok {
+				dev.controlCIDs[id] = cid
+			}
+		}
+	}
+	if dev.Kind == "keyboard" {
+		for _, cid := range keyboardMediaCIDs {
+			id := fmt.Sprintf("hid:%04x", cid)
 			if _, ok := dev.controlCIDs[id]; !ok {
 				dev.controlCIDs[id] = cid
 			}
@@ -621,6 +631,30 @@ func (dm *deviceManager) restoreDPI(dev *hidDevice) {
 	}
 }
 
+// MX Keys media keys are HID++ reprog controls (0x1B04), divertable like
+// mouse buttons. Their native consumer-control reports never reach the
+// low-level keyboard hook as VK_VOLUME etc. on this setup, so an assigned
+// key:VOLUME_UP etc. must divert the matching CID and translate the
+// diverted event back to the key control. CIDs per OpenLogi/Solaar MX Keys.
+var keyboardMediaCIDs = map[string]uint16{
+	"key:PREV_TRACK":   0x00E4,
+	"key:PLAY_PAUSE":   0x00E5,
+	"key:NEXT_TRACK":   0x00E6,
+	"key:MUTE":         0x00E7,
+	"key:VOLUME_DOWN":  0x00E8,
+	"key:VOLUME_UP":    0x00E9,
+	"key:PRINT_SCREEN": 0x00BF,
+}
+
+func mediaControlForCID(cid uint16) string {
+	for control, c := range keyboardMediaCIDs {
+		if c == cid {
+			return control
+		}
+	}
+	return ""
+}
+
 func cidName(cid uint16, kind string) string {
 	names := map[uint16]string{
 		0x00C3: "Gesture button",
@@ -636,6 +670,17 @@ func cidName(cid uint16, kind string) string {
 		0x0050: "Middle button (device)",
 		0x00D0: "Thumb button",
 		0x01A0: "Haptic panel (Actions Ring button)",
+		0x00E4: "Previous track key",
+		0x00E5: "Play/Pause key",
+		0x00E6: "Next track key",
+		0x00E7: "Mute key",
+		0x00E8: "Volume down key",
+		0x00E9: "Volume up key",
+		0x00BF: "Print Screen key",
+		0x00C7: "Brightness down key",
+		0x00C8: "Brightness up key",
+		0x00E2: "Backlight down key",
+		0x00E3: "Backlight up key",
 	}
 	if n, ok := names[cid]; ok {
 		return n
@@ -666,14 +711,20 @@ func (dm *deviceManager) applyDiverts(dev *hidDevice) {
 		}
 	}
 	for id, cid := range dev.controlCIDs {
-		flags := byte(0x02) // dvalid, divert off
-		if assigned[id] {
-			flags = 0x03 // dvalid + divert on
+		isAssigned := assigned[id]
+		if alias := mediaControlForCID(cid); alias != "" && assigned[alias] {
+			isAssigned = true
 		}
+		flags := byte(0x02) // dvalid, divert off
+		if isAssigned {
+			flags = 0x03 // dvalid + divert on (native action suppressed)
+		}
+		// remap = own CID clears any old remap (0,0 would keep it, which
+		// could fire a second native action alongside the divert).
 		resp := dev.recv.request(dev.Index, dev.featReprog, 3,
-			[]byte{byte(cid >> 8), byte(cid), flags, 0, 0}, 400*time.Millisecond)
-		if assigned[id] {
-			logf("hidpp: divert %s cid=0x%04x flags=0x%02x resp=%v", id, cid, flags, resp != nil)
+			[]byte{byte(cid >> 8), byte(cid), flags, byte(cid >> 8), byte(cid)}, 400*time.Millisecond)
+		if isAssigned {
+			logf("hidpp: divert %s %s cid=0x%04x flags=0x%02x resp=%v", dev.Kind, id, cid, flags, resp != nil)
 		}
 	}
 }
@@ -790,7 +841,10 @@ func (dm *deviceManager) onEvent(rec *receiver, pkt []byte) {
 		for cid := range now {
 			if !prev[cid] {
 				controlID := fmt.Sprintf("hid:%04x", cid)
-				logf("hidpp: %s control %s pressed", dev.Kind, controlID)
+				if alias := mediaControlForCID(cid); alias != "" {
+					controlID = alias
+				}
+				logf("hidpp: %s control %s (cid 0x%04x) pressed", dev.Kind, controlID, cid)
 				go dm.app.handleControl(controlID)
 			}
 		}

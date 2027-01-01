@@ -58,3 +58,13 @@ func TestFixedDefaults(t *testing.T) {
 		t.Fatalf("fixed defaults %v", d)
 	}
 }
+
+func TestMediaCIDAlias(t *testing.T) {
+	if mediaControlForCID(0x00E9) != "key:VOLUME_UP" || mediaControlForCID(0x00E8) != "key:VOLUME_DOWN" ||
+		mediaControlForCID(0x00E5) != "key:PLAY_PAUSE" || mediaControlForCID(0x00C3) != "" {
+		t.Fatal("media CID alias")
+	}
+	if controlForVK(0xAF) != "key:VOLUME_UP" || controlForVK(0x7B) != "key:F12" || controlForVK('A') != "" {
+		t.Fatal("vk control map")
+	}
+}

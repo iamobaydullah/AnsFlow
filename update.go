@@ -69,15 +69,15 @@ func checkUpdate() (*updateInfo, bool, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, false, fmt.Errorf("GitHub release pawa jay nai (HTTP %d)", resp.StatusCode)
+		return nil, false, fmt.Errorf("GitHub release not found (HTTP %d)", resp.StatusCode)
 	}
 	var rel ghRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
-		return nil, false, fmt.Errorf("GitHub release pora jay nai: %v", err)
+		return nil, false, fmt.Errorf("Could not read GitHub release: %v", err)
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
 	if ver == "" {
-		return nil, false, fmt.Errorf("release-e version nai")
+		return nil, false, fmt.Errorf("Release has no version")
 	}
 	info := updateInfo{Version: ver, Notes: rel.Body}
 	for _, a := range rel.Assets {
@@ -87,10 +87,10 @@ func checkUpdate() (*updateInfo, bool, error) {
 		}
 	}
 	if info.URL == "" {
-		return nil, false, fmt.Errorf("release-e setup file nai")
+		return nil, false, fmt.Errorf("Release has no setup file")
 	}
 	if !strings.HasPrefix(info.URL, "https://github.com/iamobaydullah/AnsFlow/") {
-		return nil, false, fmt.Errorf("update URL GitHub repo-r baire, nirapottar jonno bondho")
+		return nil, false, fmt.Errorf("Update URL is outside the GitHub repo - blocked for safety")
 	}
 	return &info, versionNewer(info.Version, version), nil
 }
@@ -103,7 +103,7 @@ func downloadAndRunUpdate(info *updateInfo) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("setup download hoy nai (HTTP %d)", resp.StatusCode)
+		return fmt.Errorf("Setup download failed (HTTP %d)", resp.StatusCode)
 	}
 	dst := filepath.Join(os.TempDir(), "AnsFlowSetup"+strings.ReplaceAll(info.Version, ".", "_")+".exe")
 	f, err := os.Create(dst)
@@ -113,7 +113,7 @@ func downloadAndRunUpdate(info *updateInfo) error {
 	n, err := io.Copy(f, io.LimitReader(resp.Body, 200<<20))
 	f.Close()
 	if err != nil || n < 100000 {
-		return fmt.Errorf("setup file thik moto name nai (%d bytes)", n)
+		return fmt.Errorf("Setup file did not download correctly (%d bytes)", n)
 	}
 	logf("update: downloaded %s (%d bytes), launching setup", dst, n)
 	cmd := exec.Command(dst)

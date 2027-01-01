@@ -291,7 +291,7 @@ func (u *uiServer) updateInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !newer {
-		writeJSON(w, map[string]any{"ok": false, "error": "notun update nai, ei version-tai latest"})
+		writeJSON(w, map[string]any{"ok": false, "error": "No new update - this version is already the latest"})
 		return
 	}
 	if err := downloadAndRunUpdate(info); err != nil {

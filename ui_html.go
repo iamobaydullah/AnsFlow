@@ -25,9 +25,9 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 </style></head><body>
 <h1>AnsFlow <span class="muted" id="ver"></span></h1>
 <div class="card" id="updateCard">
-<b>Update</b> <span class="muted" id="updateInfo">Manual check — auto check hoy na. Latest setup GitHub theke asbe.</span>
+<b>Update</b> <span class="muted" id="updateInfo">Manual check only - no auto check. The latest setup comes from GitHub.</span>
 <p><button onclick="checkUpdate()">Update check</button>
-<button class="primary" id="installBtn" style="display:none" onclick="installUpdate()">Update install koro</button></p>
+<button class="primary" id="installBtn" style="display:none" onclick="installUpdate()">Install update</button></p>
 </div>
 <div class="card" id="status">Loading…</div>
 
@@ -48,7 +48,7 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 <div><label>Edge switch</label><select id="edge"><option value="1">On — cursor to screen edge switches PC</option><option value="0">Off</option></select></div>
 <div><label>Edge push time (ms)</label><input id="dwell" type="number" min="0" max="2000" step="50"></div>
 <div><label>Battery low notice at (%)</label><input id="batt" type="number" min="5" max="90"></div>
-<div><label>PC-te ashle notification ("Mouse + keyboard ekhon ei PC-te")</label>
+<div><label>Arrival notification ("Mouse + keyboard are now on this PC")</label>
 <select id="notifyArrival"><option value="1">On</option><option value="0">Off</option></select></div>
 <div><label>Battery low notification</label>
 <select id="notifyBattery"><option value="1">On</option><option value="0">Off</option></select></div>
@@ -94,7 +94,7 @@ const token=new URLSearchParams(location.search).get('t');
 let S=null, pickControl=null, formFilled=false;
 async function api(path,opts){opts=opts||{};opts.headers={'X-AnsFlow-Token':token,'Content-Type':'application/json'};
  const r=await fetch(path,opts); if(!r.ok) throw new Error(await r.text()); return r;}
-async function load(){try{const r=await api('/api/state');S=await r.json();render();}catch(e){document.getElementById('status').innerHTML='<span class=bad>App-er sathe connect hocche na — tray theke Settings abar kholo</span>';}}
+async function load(){try{const r=await api('/api/state');S=await r.json();render();}catch(e){document.getElementById('status').innerHTML='<span class=bad>Cannot connect to the app - open Settings again from the tray</span>';}}
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function render(){
  document.getElementById('ver').textContent='v'+S.version;
@@ -103,7 +103,7 @@ function render(){
   '<div>'+(x.battery>=0?('Battery '+x.battery+'%'+(x.charging?' charging':'')):'Battery —')+'</div></div>').join('');
  const peers=(S.peers||[]).length?S.peers.map(p=>'<div class="row"><div class="name">Other PC: '+esc(p.name)+' ('+esc(p.ip)+')</div><div>'+esc(p.side)+'</div></div>').join('')
   :'<div class="row"><div class="name bad">Other PC not found yet — install AnsFlow there and keep both PCs on same Wi-Fi/LAN</div></div>';
- const sideWarn=(S.peers||[]).some(p=>p.side==S.settings.side)?'<p class="bad">⚠ Duita PC-i '+esc(S.settings.side)+' set kora — ekta Left, ekta Right koro, na hole edge switch ulta hobe</p>':'';
+ const sideWarn=(S.peers||[]).some(p=>p.side==S.settings.side)?'<p class="bad">⚠ Both PCs are set to '+esc(S.settings.side)+' - set one to Left and one to Right, otherwise edge switching will go the wrong way</p>':'';
  document.getElementById('status').innerHTML=d+peers+sideWarn+(S.paused?'<p class="bad">Switching paused (tray menu)</p>':'');
  const s=S.settings;
  if(formFilled && ['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)){renderControls();return;}
@@ -151,7 +151,7 @@ function renderPicker(){
 async function pick(action){
  let shortcut='';
  if(action=='keyboard-shortcut'){
-  shortcut=prompt('Shortcut likho, jemon: ctrl+shift+t  ba  alt+f4');
+  shortcut=prompt('Type a shortcut, e.g. ctrl+shift+t or alt+f4');
   if(!shortcut)return;
  }
  await api('/api/assign',{method:'POST',body:JSON.stringify({profile:profile.value,control:pickControl,action,shortcut})});
@@ -164,33 +164,33 @@ async function saveSettings(){
   mouseChannelOther:+mOther.value,keyboardChannelOther:+kOther.value,
   edgeSwitch:edge.value=='1',edgeDwellMs:+dwell.value,batteryLowPercent:+batt.value,
   notifyArrival:notifyArrival.value=='1',notifyBattery:notifyBattery.value=='1',notifySwitchFailed:notifySwitchFailed.value=='1'})});
- alert('Saved ✅');load();
+ alert('Saved');load();
 }
 async function switchPC(){const r=await api('/api/switch',{method:'POST',body:'{}'});
- const j=await r.json(); if(!j.ok)alert('Switch hoy nai — mouse/keyboard ei PC-te ache kina, channel number thik ache kina check koro. Log: tray menu > Open log');}
+ const j=await r.json(); if(!j.ok)alert('Switch failed - check that the mouse/keyboard are on this PC and the channel numbers are correct. Log: tray menu > Open log');}
 async function addProfile(){if(!newExe.value.trim())return;
  await api('/api/profile',{method:'POST',body:JSON.stringify({exe:newExe.value})});newExe.value='';load();}
 async function delProfile(){if(!profile.value)return;
  if(!confirm('Delete profile '+profile.value+'?'))return;
  await api('/api/profile',{method:'POST',body:JSON.stringify({exe:profile.value,delete:true})});profile.value='';load();}
 function downloadBackup(){location.href='/api/backup?t='+token;}
-async function restoreBackup(){const f=restoreFile.files[0];if(!f){alert('File select koro');return;}
+async function restoreBackup(){const f=restoreFile.files[0];if(!f){alert('Select a file first');return;}
  const text=await f.text();
- await api('/api/restore',{method:'POST',body:text});alert('Restore hoye geche ✅');load();}
+ await api('/api/restore',{method:'POST',body:text});alert('Settings restored');load();}
 async function checkUpdate(){
- updateInfo.textContent='Check korteci…';installBtn.style.display='none';
+ updateInfo.textContent='Checking...';installBtn.style.display='none';
  try{const r=await api('/api/update/check',{method:'POST',body:'{}'});const j=await r.json();
   if(!j.ok){updateInfo.innerHTML='<span class=bad>'+esc(j.error)+'</span>';return;}
-  if(j.newer){updateInfo.innerHTML='Notun update ache: <b>v'+esc(j.latest)+'</b> (ekhon v'+esc(j.current)+') '+esc(j.notes||'');
+  if(j.newer){updateInfo.innerHTML='New update available: <b>v'+esc(j.latest)+'</b> (current v'+esc(j.current)+') '+esc(j.notes||'');
    installBtn.style.display='';}
-  else updateInfo.textContent='Latest version-tai cholche (v'+j.current+'). Update nai.';
- }catch(e){updateInfo.innerHTML='<span class=bad>Check hoy nai: '+esc(e.message)+'</span>';}
+  else updateInfo.textContent='You are on the latest version (v'+j.current+'). No update.';
+ }catch(e){updateInfo.innerHTML='<span class=bad>Check failed: '+esc(e.message)+'</span>';}
 }
 async function installUpdate(){
- if(!confirm('Update download kore setup chalabo? Setup-e Yes dile install hobe, settings thakbe.'))return;
- updateInfo.textContent='Download hocche…';
+ if(!confirm('Download the update and run setup? Choose Yes in setup to install; your settings will be kept.'))return;
+ updateInfo.textContent='Downloading...';
  const r=await api('/api/update/install',{method:'POST',body:'{}'});const j=await r.json();
- updateInfo.textContent=j.ok?('Setup chalu hoye geche (v'+j.version+') — setup window-e Yes dao'):('Install hoy nai: '+j.error);
+ updateInfo.textContent=j.ok?('Setup started (v'+j.version+') - choose Yes in the setup window'):('Install failed: '+j.error);
 }
 load();setInterval(load,5000);
 </script></body></html>`

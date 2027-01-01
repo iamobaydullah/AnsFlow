@@ -77,7 +77,7 @@ func (a *app) showClipPopup() {
 		4, 4, uintptr(w-16), uintptr(h-44), hwnd, 0, hInstance, 0)
 	clipList = lb
 	if len(items) == 0 {
-		pSendMessageW.Call(lb, 0x0180, 0, uintptr(unsafe.Pointer(u16("(clipboard khali — age kichu copy koro)")))) // LB_ADDSTRING
+		pSendMessageW.Call(lb, 0x0180, 0, uintptr(unsafe.Pointer(u16("(clipboard is empty - copy something first)")))) // LB_ADDSTRING
 	}
 	for i, it := range items {
 		line := fmt.Sprintf("%d. %s", i+1, strings.ReplaceAll(it, "\n", " "))

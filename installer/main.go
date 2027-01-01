@@ -17,11 +17,11 @@ import (
 //go:embed app.exe
 var appBytes []byte
 
-const version = "0.1.3"
+const version = "0.1.5"
 
 var (
-	user32        = syscall.NewLazyDLL("user32.dll")
-	pMessageBoxW  = user32.NewProc("MessageBoxW")
+	user32       = syscall.NewLazyDLL("user32.dll")
+	pMessageBoxW = user32.NewProc("MessageBoxW")
 )
 
 func u16(s string) *uint16 {
@@ -71,18 +71,18 @@ func killApp() {
 
 func install() {
 	dir := installDir()
-	if msgBox("AnsFlow "+version+" install hobe ekhane:\n\n"+dir+
-		"\n\nInstall korte chao?", "AnsFlow Setup", mbYesNo|mbIconQ) != idYes {
+	if msgBox("AnsFlow "+version+" will be installed here:\n\n"+dir+
+		"\n\nInstall now?", "AnsFlow Setup", mbYesNo|mbIconQ) != idYes {
 		return
 	}
 	killApp()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		msgBox("Folder toiri kora jay nai:\n"+err.Error(), "AnsFlow Setup", mbOK)
+		msgBox("Could not create folder:\n"+err.Error(), "AnsFlow Setup", mbOK)
 		return
 	}
 	appPath := filepath.Join(dir, "AnsFlow.exe")
 	if err := os.WriteFile(appPath, appBytes, 0o755); err != nil {
-		msgBox("Install fail:\n"+err.Error(), "AnsFlow Setup", mbOK)
+		msgBox("Install failed:\n"+err.Error(), "AnsFlow Setup", mbOK)
 		return
 	}
 	// uninstaller = copy of this setup file
@@ -118,14 +118,14 @@ func install() {
 	cmd := exec.Command(appPath)
 	cmd.Dir = dir
 	_ = cmd.Start()
-	msgBox("AnsFlow "+version+" install hoye geche ✅\n\nLocation: "+dir+
+	msgBox("AnsFlow "+version+" installed.\n\nLocation: "+dir+
 		"\nUninstall: Control Panel / Apps > AnsFlow > Uninstall",
 		"AnsFlow Setup", mbOK|mbIconInfo)
 }
 
 func uninstall() {
 	dir := installDir()
-	if msgBox("AnsFlow total uninstall hobe?\n\nFolder, settings, startup — sob delete hoye jabe:\n"+dir,
+	if msgBox("Fully uninstall AnsFlow?\n\nFolder, settings and startup entry will all be deleted:\n"+dir,
 		"AnsFlow Uninstall", mbYesNo|mbIconQ) != idYes {
 		return
 	}
@@ -149,7 +149,7 @@ func uninstall() {
 		}
 	}
 	_ = os.RemoveAll(dir)
-	msgBox("AnsFlow uninstall hoye geche.", "AnsFlow Uninstall", mbOK|mbIconInfo)
+	msgBox("AnsFlow has been uninstalled.", "AnsFlow Uninstall", mbOK|mbIconInfo)
 }
 
 func cleanup(dir string) {
@@ -162,7 +162,7 @@ func cleanup(dir string) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	msgBox("AnsFlow total uninstall hoye geche ✅\nFolder, settings, startup — sob delete.",
+	msgBox("AnsFlow fully uninstalled.\nFolder, settings and startup entry deleted.",
 		"AnsFlow Uninstall", mbOK|mbIconInfo)
 	// delete self
 	self, _ := os.Executable()

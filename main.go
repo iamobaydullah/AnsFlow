@@ -166,7 +166,7 @@ func (a *app) onPeerMessage(msg *wireMsg) {
 		}
 		setCursorPos(x, y)
 		if s.NotifyArrival {
-			a.balloon("AnsFlow", "Mouse + keyboard ekhon ei PC-te")
+			a.balloon("AnsFlow", "Mouse + keyboard are now on this PC")
 		}
 	}
 }
@@ -237,7 +237,7 @@ func (a *app) switchToOtherPC(reason string) bool {
 	ok := a.devices.switchDevices(mouseTarget, keyboardTarget)
 	logf("switch (%s): mouse->ch%d keyboard->ch%d sent=%v", reason, mouseTarget, keyboardTarget, ok)
 	if !ok && s.NotifySwitchFailed {
-		a.balloon("AnsFlow", "Switch hoy nai — mouse/keyboard ei PC-te nai ba receiver pay nai. Log dekho tray menu theke.")
+		a.balloon("AnsFlow", "Switch failed - mouse/keyboard are not on this PC or the receiver was not found. See the log from the tray menu.")
 	}
 	return ok
 }
@@ -303,7 +303,7 @@ func (a *app) checkBattery(dev *hidDevice) {
 		if dev.Kind == "keyboard" {
 			name = "MX Keys keyboard"
 		}
-		a.balloon("AnsFlow battery low", fmt.Sprintf("%s battery %d%% — charge dao", name, dev.Battery))
+		a.balloon("AnsFlow battery low", fmt.Sprintf("%s battery %d%% - please charge it", name, dev.Battery))
 		logf("battery low: %s %d%%", dev.Kind, dev.Battery)
 	}
 }
@@ -590,28 +590,28 @@ func (a *app) showTrayMenu() {
 	}
 	defer pDestroyMenu.Call(menu)
 	devs := a.devices.snapshot()
-	status := "Mouse/keyboard: other PC-te"
+	status := "Mouse/keyboard: on the other PC"
 	if (devs["mouse"] != nil && devs["mouse"].Present) || (devs["keyboard"] != nil && devs["keyboard"].Present) {
-		status = "Mouse/keyboard: ei PC-te"
+		status = "Mouse/keyboard: on this PC"
 	}
 	if peer := a.peer.chosenPeer(); peer != nil {
 		status += " · Other: " + peer.Name
 	} else {
-		status += " · Other PC pay nai"
+		status += " - other PC not found"
 	}
 	appendMenu := func(flags uintptr, id uintptr, text string) {
 		pAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(u16(text))))
 	}
 	appendMenu(0x0002, 0, status) // MF_GRAYED
 	appendMenu(0x0800, 0, "")     // MF_SEPARATOR
-	appendMenu(0, menuSettings, "Settings kholo")
-	appendMenu(0, menuSwitch, "Other PC-te switch koro")
-	pauseText := "Switching pause koro"
+	appendMenu(0, menuSettings, "Open settings")
+	appendMenu(0, menuSwitch, "Switch to other PC")
+	pauseText := "Pause switching"
 	if a.isPaused() {
-		pauseText = "Switching on koro"
+		pauseText = "Resume switching"
 	}
 	appendMenu(0, menuPause, pauseText)
-	appendMenu(0, menuLog, "Log kholo")
+	appendMenu(0, menuLog, "Open log")
 	appendMenu(0x0800, 0, "")
 	appendMenu(0, menuExit, "Exit")
 	x, y := cursorPos()
@@ -655,16 +655,19 @@ func mouseHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 		hs := (*msllHook)(unsafe.Pointer(lParam))
 		if hs.Flags&0x01 == 0 { // not injected
 			control := ""
+			isDown := true
 			switch wParam {
-			case 0x020B: // WM_XBUTTONDOWN
+			case 0x020B, 0x020C, 0x020D: // WM_XBUTTONDOWN/UP/DBLCLK
+				isDown = wParam == 0x020B
 				if hs.MouseData>>16 == 1 {
 					control = "mouse:back"
 				} else if hs.MouseData>>16 == 2 {
 					control = "mouse:forward"
 				}
-			case 0x0207: // WM_MBUTTONDOWN
+			case 0x0207, 0x0208, 0x0209: // WM_MBUTTONDOWN/UP/DBLCLK
+				isDown = wParam == 0x0207
 				control = "mouse:middle"
-			case 0x020E: // WM_MOUSEHWHEEL
+			case 0x020E: // WM_MOUSEHWHEEL (thumb wheel)
 				if int16(hs.MouseData>>16) > 0 {
 					control = "mouse:thumb-right"
 				} else {
@@ -673,8 +676,13 @@ func mouseHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 			}
 			if control != "" {
 				if assign, ok := globalApp.settings.assignmentFor(control, foregroundExe()); ok {
-					go globalApp.executeAction(assign)
-					return 1 // suppress default
+					// Suppress BOTH down and up: browsers act on
+					// XBUTTONUP, so suppressing down alone still
+					// navigated back/forward (double action).
+					if isDown {
+						go globalApp.executeAction(assign)
+					}
+					return 1 // suppress native action
 				}
 			}
 		}
@@ -695,6 +703,17 @@ var (
 	keyHeldMu sync.Mutex
 )
 
+// controlForVK maps a virtual-key code to an AnsFlow control id ("" if none).
+func controlForVK(vk uint32) string {
+	if c := vkControlNames[vk]; c != "" {
+		return c
+	}
+	if vk >= 0x70 && vk <= 0x7B {
+		return fmt.Sprintf("key:F%d", vk-0x70+1)
+	}
+	return ""
+}
+
 func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 	if code >= 0 && globalApp != nil {
 		hs := (*kbdllHook)(unsafe.Pointer(lParam))
@@ -703,6 +722,13 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 				keyHeldMu.Lock()
 				delete(keyHeld, hs.VkCode)
 				keyHeldMu.Unlock()
+				// Suppress the up event too when the key is assigned,
+				// so no native action fires on release.
+				if control := controlForVK(hs.VkCode); control != "" {
+					if _, ok := globalApp.settings.assignmentFor(control, foregroundExe()); ok {
+						return 1
+					}
+				}
 			}
 			if wParam == 0x0100 || wParam == 0x0104 { // key down
 				// Win+V -> AnsFlow clipboard list (haptic panel sends
@@ -711,10 +737,7 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 					go globalApp.requestClipPopup()
 					return 1
 				}
-				control := vkControlNames[hs.VkCode]
-				if hs.VkCode >= 0x70 && hs.VkCode <= 0x7B {
-					control = fmt.Sprintf("key:F%d", hs.VkCode-0x70+1)
-				}
+				control := controlForVK(hs.VkCode)
 				// Fn-lock fallback: MX Keys volume keys may arrive as
 				// F11/F12. If that F key has no own assignment but the
 				// volume key does, treat it as the volume key.
