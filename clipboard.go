@@ -16,6 +16,7 @@ import (
 	_ "image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,10 +25,11 @@ import (
 	"unicode/utf16"
 )
 
-// Clipboard: WINDOWS clipboard history is the single source for paste
-// latest/2nd/3rd, the Win+V popup list and the settings preview (text and
-// image items). AnsFlow keeps no history of its own; it only tracks the
-// last copied TEXT for the switch-time transfer to the other PC.
+// Clipboard v0.2.0 (user design): AnsFlow keeps its OWN persistent store
+// per PC (clipstore.go), synced with that PC's Windows clipboard history
+// incl. pinned items surviving clear. Paste latest/2nd/3rd + Win+V popup
+// paste FROM THE STORE. Between PCs only the latest copy syncs
+// (switch-time text transfer).
 type clipboardManager struct {
 	mu              sync.Mutex
 	lastSeq         uint32
@@ -37,9 +39,9 @@ type clipboardManager struct {
 	lastCopiedHash  string
 	copiedSinceMove bool // new local copy since last PC switch/arrival
 
-	cacheMu    sync.Mutex
-	cacheItems []winClipItem
-	cacheAt    time.Time
+	storeMu     sync.Mutex
+	store       []clipStoreItem
+	lastSyncErr string
 
 	pasteMu      sync.Mutex // serializes paste actions in press order
 	pastePending int32      // queued+running pastes, capped
@@ -54,8 +56,12 @@ func hashText(s string) string {
 	return hex.EncodeToString(h[:8])
 }
 
-// run tracks the last copied text only (for switch-time transfer).
+// run captures new copies into the store fast (Win32 clipboard) and
+// tracks last copied text for switch-time transfer. Windows history
+// sync runs alongside (syncLoop).
 func (c *clipboardManager) run() {
+	c.loadStore()
+	go c.syncLoop()
 	c.lastSeq = clipboardSeq()
 	if txt, ok := getClipboardText(); ok && txt != "" {
 		c.mu.Lock()
@@ -63,6 +69,7 @@ func (c *clipboardManager) run() {
 		c.lastCopiedHash = hashText(txt)
 		c.mu.Unlock()
 	}
+	c.captureCurrent()
 	for {
 		time.Sleep(300 * time.Millisecond)
 		seq := clipboardSeq()
@@ -77,6 +84,7 @@ func (c *clipboardManager) run() {
 		if ignore {
 			continue
 		}
+		c.captureCurrent()
 		txt, ok := getClipboardText()
 		if !ok || txt == "" {
 			continue
@@ -100,8 +108,9 @@ func (c *clipboardManager) setFromPeer(txt string) {
 		c.suppressUntil = time.Now().Add(2 * time.Second)
 		c.copiedSinceMove = false
 		c.mu.Unlock()
-		c.invalidateCache()
-		logf("clipboard: received text from other PC (%d chars)", len(txt))
+		c.addToStore(clipStoreItem{Kind: "text", Text: txt,
+			Hash: clipHash("text", []byte(txt))})
+		logf("clipboard: received latest copy from other PC (%d chars)", len(txt))
 	}
 }
 
@@ -129,6 +138,7 @@ type winClipItem struct {
 	ID      string `json:"id"`
 	Kind    string `json:"kind"` // text | image | other
 	Preview string `json:"preview"`
+	Text    string `json:"text,omitempty"` // full text for store import
 }
 
 // The helper reads ANSFLOW_CLIP_MODE (list|get), ANSFLOW_CLIP_INDEX,
@@ -174,6 +184,23 @@ try {
   # array of 1s in PS5.1 (user log: "Could not compare 0 to 1 1 1...").
   $items = @($res.Items)
   $mode = $env:ANSFLOW_CLIP_MODE
+  if ($mode -eq 'clear') {
+    # ClearHistory keeps Windows-pinned items.
+    $okClear = $Clipboard::ClearHistory()
+    Write-Output (@{ ok = [bool]$okClear } | ConvertTo-Json -Compress)
+    exit 0
+  }
+  if ($mode -eq 'delete') {
+    $done = $false
+    foreach ($it in $items) {
+      if ($it.Id -eq $env:ANSFLOW_CLIP_ID) {
+        $done = Await ($Clipboard::DeleteItemFromHistoryAsync($it)) ([bool])
+        break
+      }
+    }
+    Write-Output (@{ ok = [bool]$done } | ConvertTo-Json -Compress)
+    exit 0
+  }
   if ($mode -eq 'get') {
     $item = $null
     if ($env:ANSFLOW_CLIP_ID) {
@@ -197,17 +224,52 @@ try {
       # Read via DataReader, not AsStreamForRead: the single-arg extension
       # overload does not resolve in PS5.1 (user log: "Cannot find an
       # overload for AsStreamForRead and the argument count: 1").
-      try {
-        $reader = [Windows.Storage.Streams.DataReader]::new($stream)
+      # Image read routes, tried in order. PS5.1 wraps the stream as
+      # __ComObject; DataReader ctor conversion failed on user PC
+      # (v0.1.9 log). Route 1: explicit IInputStream cast. Route 2:
+      # GetInputStreamAt(0). Route 3: compiled C# cast helper.
+      $bytes = $null
+      $routeErr = ''
+      foreach ($route in 1,2,3) {
         try {
-          $size = [uint32]$stream.Size
-          $null = Await ($reader.LoadAsync($size)) ([uint32])
-          $buf = $reader.ReadBuffer($size)
+          if ($route -eq 1) {
+            $reader = [Windows.Storage.Streams.DataReader]::new([Windows.Storage.Streams.IInputStream]$stream)
+          } elseif ($route -eq 2) {
+            $reader = [Windows.Storage.Streams.DataReader]::new($stream.GetInputStreamAt(0))
+          } else {
+            if (-not ('AnsFlowStream' -as [type])) {
+              Add-Type -TypeDefinition @'
+using System;
+using Windows.Storage.Streams;
+public static class AnsFlowStream {
+  public static byte[] ReadAll(object o) {
+    var s = (IRandomAccessStreamWithContentType)o;
+    var r = new DataReader(s);
+    r.LoadAsync((uint)s.Size).AsTask().Wait();
+    var b = new byte[s.Size];
+    r.ReadBytes(b);
+    return b;
+  }
+}
+'@ -ReferencedAssemblies @('System.Runtime.WindowsRuntime', 'C:\Windows\System32\WinMetadata\Windows.winmd')
+            }
+            $bytes = [AnsFlowStream]::ReadAll($stream)
+          }
+          if ($route -ne 3) {
+            $size = [uint32]$stream.Size
+            $null = Await ($reader.LoadAsync($size)) ([uint32])
+            $buf = $reader.ReadBuffer($size)
+            [Windows.Security.Cryptography.CryptographicBuffer]::CopyToByteArray($buf, [ref]$bytes)
+          }
+          if ($bytes -and $bytes.Length -gt 0) { break }
+          $routeErr = $routeErr + " route$route empty;"
+        } catch {
+          $routeErr = $routeErr + " route$route " + $_.Exception.Message + ';'
           $bytes = $null
-          [Windows.Security.Cryptography.CryptographicBuffer]::CopyToByteArray($buf, [ref]$bytes)
-          [System.IO.File]::WriteAllBytes($env:ANSFLOW_CLIP_TMP, $bytes)
-        } catch { throw }
-      } catch { throw }
+        }
+      }
+      if (-not $bytes -or $bytes.Length -eq 0) { throw ('image read failed:' + $routeErr) }
+      [System.IO.File]::WriteAllBytes($env:ANSFLOW_CLIP_TMP, $bytes)
       # No Dispose/Close on WinRT COM objects: PS5.1 wraps them as
       # __ComObject without Dispose (user log v0.1.8) and cleanup
       # failure must never fail the get. Process exits right after.
@@ -225,8 +287,10 @@ try {
     $view = $it.Content
     if ($view.Contains($Formats::Text)) {
       $txt = Await ($view.GetTextAsync()) ([string])
+      $full = $txt
+      if ($full.Length -gt 100000) { $full = $full.Substring(0, 100000) }
       if ($txt.Length -gt 200) { $txt = $txt.Substring(0, 200) }
-      $out += @{ id = $it.Id; kind = 'text'; preview = $txt }
+      $out += @{ id = $it.Id; kind = 'text'; preview = $txt; text = $full }
     } elseif ($view.Contains($Formats::Bitmap)) {
       $out += @{ id = $it.Id; kind = 'image'; preview = '[Image]' }
     } else {
@@ -297,139 +361,81 @@ func runWinClip(mode string, index int, id, kind, tmpPath string) (*winClipResul
 	return parseWinClipResult(stdout.Bytes())
 }
 
-func (c *clipboardManager) invalidateCache() {
-	c.cacheMu.Lock()
-	c.cacheAt = time.Time{}
-	c.cacheMu.Unlock()
-}
-
-// windowsItems returns Windows clipboard history items, newest first,
-// cached briefly so popup/settings don't spawn PowerShell repeatedly.
-// Fallback: current clipboard text as the only item.
-func (c *clipboardManager) windowsItems() []winClipItem {
-	c.cacheMu.Lock()
-	if time.Since(c.cacheAt) < 2500*time.Millisecond && c.cacheItems != nil {
-		items := c.cacheItems
-		c.cacheMu.Unlock()
-		return items
-	}
-	c.cacheMu.Unlock()
-
-	res, err := runWinClip("list", 0, "", "", "")
-	var items []winClipItem
-	switch {
-	case err != nil:
-		logf("winclip: history list failed: %v", err)
-	case !res.OK:
-		logf("winclip: history unavailable: %s", res.Error)
-	default:
-		items = res.Items
-	}
-	if items == nil {
-		// History disabled/empty/unavailable: current clipboard text only.
-		if txt, ok := getClipboardText(); ok && txt != "" {
-			preview := txt
-			if len(preview) > 200 {
-				preview = preview[:200]
-			}
-			items = []winClipItem{{Kind: "text", Preview: preview}}
-		} else {
-			items = []winClipItem{}
-		}
-	}
-	c.cacheMu.Lock()
-	c.cacheItems = items
-	c.cacheAt = time.Now()
-	c.cacheMu.Unlock()
-	return items
-}
-
-// pasteItem pastes Windows clipboard history[index] (0=latest, 1=2nd,
-// 2=3rd), text or image, into the foreground app WITHOUT reordering
-// history: the helper returns the item content, Go sets the clipboard
-// with history-exclusion formats, sends Ctrl+V, then restores the
-// previous clipboard (also excluded). Paste latest goes through the
-// same path for consistency; the excluded set cannot reorder either.
+// pasteItem pastes store[index] (0=latest, 1=2nd, 2=3rd), text or
+// image, FROM THE ANSFLOW STORE — no per-paste Windows fetch. Clipboard
+// is set with history-exclusion formats (order never changes), Ctrl+V,
+// then the previous clipboard is restored after 2.5s in the background
+// (Discord reads the clipboard late; the old 400ms restore made it
+// paste the latest instead of the 2nd item — user log 2027-01-01).
+// Restore is skipped if the user copied something new meanwhile.
 func (c *clipboardManager) pasteItem(index int) {
 	if index < 0 {
 		return
 	}
-	// Serialize: helper fetch takes ~1s; without this, keys pressed in
-	// sequence interleave and mapping looks shifted (user v0.1.8).
 	if atomic.AddInt32(&c.pastePending, 1) > 4 {
 		atomic.AddInt32(&c.pastePending, -1)
-		logf("winclip: paste queue full, dropping item %d", index+1)
+		logf("clipboard: paste queue full, dropping item %d", index+1)
 		return
 	}
 	defer atomic.AddInt32(&c.pastePending, -1)
 	c.pasteMu.Lock()
 	defer c.pasteMu.Unlock()
-	id, kind := "", ""
-	c.cacheMu.Lock()
-	if time.Since(c.cacheAt) < 2500*time.Millisecond && index < len(c.cacheItems) {
-		id = c.cacheItems[index].ID
-		kind = c.cacheItems[index].Kind
-	}
-	c.cacheMu.Unlock()
 
-	tmp, err := os.CreateTemp("", "ansflow-clip-*.bin")
-	tmpPath := ""
-	if err == nil {
-		tmpPath = tmp.Name()
-		tmp.Close()
-		defer os.Remove(tmpPath)
-	}
-	res, err := runWinClip("get", index, id, kind, tmpPath)
-	if err != nil || !res.OK {
-		reason := ""
-		if err != nil {
-			reason = err.Error()
-		} else {
-			reason = res.Error
-		}
-		logf("winclip: paste item %d failed: %s", index+1, reason)
+	items := c.storeSnapshot()
+	if index >= len(items) {
+		logf("clipboard: paste item %d but store has %d items", index+1, len(items))
 		if index == 0 {
-			sendShortcut(0x11, 'V') // latest = current clipboard anyway
+			sendShortcut(0x11, 'V')
 		}
 		return
 	}
+	it := items[index]
 	var content clipContent
-	if res.Kind == "image" {
-		data, rerr := os.ReadFile(res.Path)
-		if rerr != nil {
-			logf("winclip: paste item %d image read failed: %v", index+1, rerr)
+	if it.Kind == "image" {
+		if it.ImageFile == "" {
+			logf("clipboard: paste item %d image not imported yet", index+1)
 			return
 		}
-		dib, derr := encodeDIB(data)
-		if derr != nil {
-			logf("winclip: paste item %d image decode failed: %v", index+1, derr)
+		data, err := os.ReadFile(filepath.Join(clipImageDir(), it.ImageFile))
+		if err != nil {
+			logf("clipboard: paste item %d image read failed: %v", index+1, err)
 			return
 		}
-		content.dib = dib
-		if len(data) > 8 && string(data[1:4]) == "PNG" {
-			content.png = data
+		if it.ImageKind == "dib" {
+			content.dib = data
+		} else {
+			dib, derr := encodeDIB(data)
+			if derr != nil {
+				logf("clipboard: paste item %d image decode failed: %v", index+1, derr)
+				return
+			}
+			content.dib = dib
+			if it.ImageKind == "png" {
+				content.png = data
+			}
 		}
 	} else {
-		content.text = &res.Text
+		txt := it.Text
+		content.text = &txt
 	}
 	prev := snapshotClipboard()
 	if !setClipboardExcluded(content) {
-		logf("winclip: paste item %d clipboard set failed", index+1)
+		logf("clipboard: paste item %d clipboard set failed", index+1)
 		return
 	}
 	c.suppressOwnChange()
 	seqAfter := clipboardSeq()
 	time.Sleep(60 * time.Millisecond)
 	sendShortcut(0x11, 'V')
-	logf("winclip: pasted Windows history item %d (order preserved)", index+1)
-	time.Sleep(400 * time.Millisecond)
-	if clipboardSeq() == seqAfter {
-		if setClipboardExcluded(prev) {
-			c.suppressOwnChange()
-		} else {
-			logf("winclip: restore previous clipboard failed")
+	logf("clipboard: pasted store item %d (%s, order preserved)", index+1, it.Kind)
+	go func() {
+		time.Sleep(2500 * time.Millisecond)
+		if clipboardSeq() == seqAfter {
+			if setClipboardExcluded(prev) {
+				c.suppressOwnChange()
+			}
 		}
-	} // else user copied something new meanwhile; leave it
+	}()
 }
 
 func (c *clipboardManager) suppressOwnChange() {
@@ -471,14 +477,14 @@ func encodeDIB(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// historyPreview is the settings-page / popup list: Windows history items.
+// historyPreview is the popup list: AnsFlow store items, pin marked.
 func (c *clipboardManager) historyPreview() []string {
-	items := c.windowsItems()
+	items := c.uiItems()
 	out := make([]string, len(items))
 	for i, it := range items {
 		p := it.Preview
-		if it.Kind == "image" {
-			p = "[Image]"
+		if it.Pinned {
+			p = "[Pinned] " + p
 		}
 		if len(p) > 80 {
 			p = p[:80] + "…"

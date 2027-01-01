@@ -194,3 +194,53 @@ func TestEmbeddedIconData(t *testing.T) {
 		t.Fatalf("embedded icon png bad: %v %d", err, len(raw))
 	}
 }
+
+func TestClipStoreUpsertDedupeOrder(t *testing.T) {
+	var items []clipStoreItem
+	items = upsertFront(items, clipStoreItem{Kind: "text", Text: "one", Hash: "h1"})
+	items = upsertFront(items, clipStoreItem{Kind: "text", Text: "two", Hash: "h2"})
+	items = upsertFront(items, clipStoreItem{Kind: "image", Hash: "h3"})
+	if len(items) != 3 || items[0].Hash != "h3" || items[1].Hash != "h2" || items[2].Hash != "h1" {
+		t.Fatalf("order wrong: %+v", items)
+	}
+	// Re-copy of "one" moves it to front, no duplicate, pin preserved.
+	items[2].Pinned = true
+	items = upsertFront(items, clipStoreItem{Kind: "text", Text: "one", Hash: "h1", WinID: "w1"})
+	if len(items) != 3 || items[0].Hash != "h1" || !items[0].Pinned || items[0].WinID != "w1" {
+		t.Fatalf("dedupe/pin wrong: %+v", items)
+	}
+}
+
+func TestClipStoreClearKeepsPinned(t *testing.T) {
+	items := []clipStoreItem{
+		{Hash: "a"}, {Hash: "b", Pinned: true}, {Hash: "c"},
+	}
+	out := clearUnpinned(items)
+	if len(out) != 1 || out[0].Hash != "b" {
+		t.Fatalf("clear wrong: %+v", out)
+	}
+	if len(clearUnpinned(nil)) != 0 {
+		t.Fatal("clear empty")
+	}
+}
+
+func TestClipStoreTrimKeepsPinned(t *testing.T) {
+	var items []clipStoreItem
+	for i := 0; i < maxStoreItems+5; i++ {
+		items = append(items, clipStoreItem{Hash: string(rune('a'+i%26)) + string(rune('0'+i/26))})
+	}
+	items[len(items)-1].Pinned = true // oldest pinned
+	out := trimStore(items)
+	if len(out) != maxStoreItems {
+		t.Fatalf("trim len %d", len(out))
+	}
+	found := false
+	for _, it := range out {
+		if it.Pinned {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("pinned dropped by trim")
+	}
+}

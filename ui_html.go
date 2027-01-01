@@ -71,8 +71,12 @@ label{display:block;margin:10px 0 4px;color:#bbb;font-size:13px}
 <p class="muted">Click a control's action to change it. Paste 2nd / 3rd clipboard item can be added to any mouse button or keyboard key.</p>
 </div>
 
-<h2>Clipboard History (Windows, this PC)</h2>
-<div class="card" id="clip"></div>
+<h2>Clipboard (AnsFlow, synced with Windows)</h2>
+<div class="card">
+<p class="muted">Synced with this PC's Windows clipboard history. Paste 2nd/3rd and the Win+V list paste from here, images included. Clear all keeps pinned items in both AnsFlow and Windows. Between PCs only the latest copy syncs.</p>
+<p><button onclick="clipAction('clear','')">Clear all (keep pinned)</button></p>
+<div id="clip"></div>
+</div>
 
 <h2>Offline Backup</h2>
 <div class="card">
@@ -120,8 +124,10 @@ function render(){
  profile.innerHTML='<option value="">All apps (global)</option>'+profs.map(p=>'<option value="'+esc(p)+'">'+esc(p)+'</option>').join('');
  if([...profile.options].some(o=>o.value==cur))profile.value=cur;
  renderControls();
- clip.innerHTML=(S.clipboard||[]).length?S.clipboard.map((c,i)=>'<div class="row"><div>'+(i+1)+'</div><div class="name clip">'+esc(c)+'</div></div>').join('')
-  :'<span class="muted">Copy some text, it will show here.</span>';
+ clip.innerHTML=(S.clipboard||[]).length?S.clipboard.map((c,i)=>'<div class="row"><div>'+(i+1)+'</div><div class="name clip">'+(c.pinned?'📌 ':'')+esc(c.preview)+'</div>'+
+  '<button onclick="clipAction(\'pin\',\''+c.id+'\')">'+(c.pinned?'Unpin':'Pin')+'</button>'+
+  '<button onclick="clipAction(\'delete\',\''+c.id+'\')">Delete</button></div>').join('')
+  :'<span class="muted">Copy some text or an image, it will show here.</span>';
 }
 function actionName(a){if(!a)return'Default';const d=S.actions.find(x=>x.id==a.action);
  let n=d?d.name:a.action; if(a.action=='keyboard-shortcut'&&a.shortcut)n+=' ('+a.shortcut+')';return n;}
@@ -191,6 +197,10 @@ async function installUpdate(){
  updateInfo.textContent='Downloading...';
  const r=await api('/api/update/install',{method:'POST',body:'{}'});const j=await r.json();
  updateInfo.textContent=j.ok?('Setup started (v'+j.version+') - choose Yes in the setup window'):('Install failed: '+j.error);
+}
+async function clipAction(action,id){
+ if(action=='clear'&&!confirm('Clear all clipboard items except pinned, in AnsFlow and Windows?'))return;
+ await api('/api/clipboard',{method:'POST',body:JSON.stringify({action,id})});load();
 }
 load();setInterval(load,5000);
 </script></body></html>`

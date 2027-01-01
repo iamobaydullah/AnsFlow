@@ -24,10 +24,7 @@ func (a *app) requestClipPopup() {
 	if a.hwnd == 0 {
 		return
 	}
-	go func() {
-		a.clip.windowsItems() // prefetch/cache Windows history off UI thread
-		pPostMessageW.Call(a.hwnd, wmShowClip, 0, 0)
-	}()
+	pPostMessageW.Call(a.hwnd, wmShowClip, 0, 0) // store is local, instant
 }
 
 func (a *app) showClipPopup() {

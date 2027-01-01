@@ -43,6 +43,7 @@ func (u *uiServer) run() {
 	mux.HandleFunc("/api/backup", u.auth(u.backup))
 	mux.HandleFunc("/api/restore", u.auth(u.restore))
 	mux.HandleFunc("/api/switch", u.auth(u.switchPC))
+	mux.HandleFunc("/api/clipboard", u.auth(u.clipboardAction))
 	mux.HandleFunc("/api/log", u.auth(u.logTail))
 	mux.HandleFunc("/api/update/check", u.auth(u.updateCheck))
 	mux.HandleFunc("/api/update/install", u.auth(u.updateInstall))
@@ -110,7 +111,7 @@ func (u *uiServer) state(w http.ResponseWriter, r *http.Request) {
 		"peers":     u.app.peer.peerList(),
 		"controls":  u.app.devices.allControls(),
 		"actions":   actionCatalog,
-		"clipboard": u.app.clip.historyPreview(),
+		"clipboard": u.app.clip.uiItems(),
 		"paused":    u.app.isPaused(),
 	})
 }
@@ -299,4 +300,27 @@ func (u *uiServer) updateInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "version": info.Version})
+}
+
+func (u *uiServer) clipboardAction(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"` // pin | delete | clear
+		ID     string `json:"id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		http.Error(w, "bad json", 400)
+		return
+	}
+	switch in.Action {
+	case "pin":
+		u.app.clip.togglePin(in.ID)
+	case "delete":
+		u.app.clip.deleteItem(in.ID)
+	case "clear":
+		u.app.clip.clearAll()
+	default:
+		http.Error(w, "bad action", 400)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
 }
