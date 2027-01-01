@@ -315,18 +315,32 @@ var mediaControls = map[string]bool{
 
 var (
 	dedupeMu   sync.Mutex
-	dedupeLast = map[string]time.Time{}
+	dedupeLast = map[string]time.Time{} // HID-path executions
+	hookLast   = map[string]time.Time{} // hook-path executions
 )
 
-// shouldExecute dedupes one physical media-key press arriving via two
-// paths (HID divert + F-key hook both fired for Volume up, v0.1.8 log).
-func shouldExecute(control, action string, now time.Time) bool {
+// One physical media-key press can arrive via BOTH the keyboard hook
+// (F11/F12/VK, fast) and the HID++ divert event (seen ~2s later on the
+// user's PC, v0.2.1 log: hook paste1 at 16:04:14, HID paste1 again at
+// 16:04:16). Path selection: the hook path always executes (so rapid
+// intentional repeats work); a HID event for the same control within
+// 3s of a hook execution is the same press and is ignored. HID-only
+// presses (e.g. Mute, which may never reach the hook) execute normally,
+// deduped at 700ms against other HID events.
+func shouldExecuteFrom(control, action, source string, now time.Time) bool {
 	if !mediaControls[control] {
 		return true
 	}
-	key := control + "|" + action
 	dedupeMu.Lock()
 	defer dedupeMu.Unlock()
+	if source == "hook" {
+		hookLast[control] = now
+		return true
+	}
+	if last, ok := hookLast[control]; ok && now.Sub(last) < 3*time.Second {
+		return false
+	}
+	key := control + "|" + action
 	if last, ok := dedupeLast[key]; ok && now.Sub(last) < 700*time.Millisecond {
 		return false
 	}
@@ -334,17 +348,37 @@ func shouldExecute(control, action string, now time.Time) bool {
 	return true
 }
 
-func (a *app) executeControl(control string, assign Assignment) {
-	if !shouldExecute(control, assign.Action, time.Now()) {
-		logf("dedupe: %s action=%s duplicate press ignored", control, assign.Action)
+func shouldExecute(control, action string, now time.Time) bool {
+	return shouldExecuteFrom(control, action, "hid", now)
+}
+
+func (a *app) executeControlFrom(control string, assign Assignment, source string) {
+	if !shouldExecuteFrom(control, assign.Action, source, time.Now()) {
+		logf("dedupe: %s action=%s duplicate press ignored (%s path)", control, assign.Action, source)
 		return
 	}
 	a.executeAction(assign)
 }
 
+func (a *app) executeControl(control string, assign Assignment) {
+	a.executeControlFrom(control, assign, "hid")
+}
+
 func (a *app) handleControl(control string) {
 	assign, ok := a.settings.assignmentFor(control, foregroundExe())
 	if !ok {
+		// The user may have assigned the raw hid:00e7 control instead of
+		// key:MUTE (both appear in the controls list); the divert event
+		// is translated to key:MUTE, so fall back to the hid id or the
+		// press silently does nothing (Mute absent from v0.2.1 log).
+		if cid, isMedia := keyboardMediaCIDs[control]; isMedia {
+			assign, ok = a.settings.assignmentFor(fmt.Sprintf("hid:%04x", cid), foregroundExe())
+		}
+	}
+	if !ok {
+		if mediaControls[control] {
+			logf("media key %s pressed but no assignment found", control)
+		}
 		return
 	}
 	a.executeControl(control, assign)
@@ -805,13 +839,30 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 						vol = "key:VOLUME_UP"
 					}
 					if _, own := globalApp.settings.assignmentFor(control, foregroundExe()); !own {
-						if _, hasVol := globalApp.settings.assignmentFor(vol, foregroundExe()); hasVol {
+						_, hasVol := globalApp.settings.assignmentFor(vol, foregroundExe())
+						if !hasVol {
+							// assignment may be on the raw hid:00e7 id
+							_, hasVol = globalApp.settings.assignmentFor(fmt.Sprintf("hid:%04x", keyboardMediaCIDs[vol]), foregroundExe())
+						}
+						if hasVol {
 							control = vol
 						}
 					}
 				}
 				if control != "" {
-					if assign, ok := globalApp.settings.assignmentFor(control, foregroundExe()); ok {
+					assign, ok := globalApp.settings.assignmentFor(control, foregroundExe())
+					if !ok {
+						if cid, isMedia := keyboardMediaCIDs[control]; isMedia {
+							assign, ok = globalApp.settings.assignmentFor(fmt.Sprintf("hid:%04x", cid), foregroundExe())
+						}
+					}
+					if !ok && (mediaControls[control] || fnFallbackControl(hs.VkCode) != "") {
+						if time.Since(lastVKLog[hs.VkCode]) > 5*time.Second {
+							lastVKLog[hs.VkCode] = time.Now()
+							logf("key hook: vk=0x%02X control=%s no assignment", hs.VkCode, control)
+						}
+					}
+					if ok {
 						// debounce auto-repeat: one action per physical press
 						keyHeldMu.Lock()
 						held := keyHeld[hs.VkCode]
@@ -822,7 +873,7 @@ func kbdHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 								lastVKLog[hs.VkCode] = time.Now()
 								logf("key hook: vk=0x%02X control=%s action=%s", hs.VkCode, control, assign.Action)
 							}
-							go globalApp.executeControl(control, assign)
+							go globalApp.executeControlFrom(control, assign, "hook")
 						}
 						return 1
 					}

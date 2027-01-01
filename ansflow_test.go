@@ -156,6 +156,9 @@ func TestWinClipScriptTraps(t *testing.T) {
 	if strings.Contains(winClipScript, "AsStreamForRead(") {
 		t.Fatal("winclip script must read image via DataReader, not AsStreamForRead")
 	}
+	if strings.Contains(winClipScript, `C:\\Windows`) {
+		t.Fatal("winmd path must use forward slashes (backslashes were eaten)")
+	}
 	if !strings.Contains(winClipScript, "DataReader") ||
 		!strings.Contains(winClipScript, "CopyToByteArray") {
 		t.Fatal("winclip script image read path missing")
@@ -172,6 +175,21 @@ func TestDedupeMediaPress(t *testing.T) {
 	}
 	if !shouldExecute("key:VOLUME_UP", "paste1", now.Add(900*time.Millisecond)) {
 		t.Fatal("press after window must execute")
+	}
+	// Path selection (v0.2.1 log): hook executes fast, HID event for the
+	// same press ~2s later must be ignored; hook repeats always execute.
+	base := now.Add(time.Hour)
+	if !shouldExecuteFrom("key:VOLUME_UP", "paste1", "hook", base) {
+		t.Fatal("hook press must execute")
+	}
+	if shouldExecuteFrom("key:VOLUME_UP", "paste1", "hid", base.Add(2*time.Second)) {
+		t.Fatal("HID duplicate 2s after hook must be ignored")
+	}
+	if !shouldExecuteFrom("key:VOLUME_UP", "paste1", "hook", base.Add(2100*time.Millisecond)) {
+		t.Fatal("intentional hook repeat must execute")
+	}
+	if !shouldExecuteFrom("key:MUTE", "paste3", "hid", base) {
+		t.Fatal("HID-only Mute press must execute")
 	}
 	if !shouldExecute("mouse:back", "paste1", now) || !shouldExecute("mouse:back", "paste1", now) {
 		t.Fatal("non-media controls are not deduped")

@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const version = "0.2.1"
+const version = "0.2.2"
 
 type Assignment struct {
 	Action   string `json:"action"`

@@ -1,6 +1,6 @@
 package main
 
-// AnsFlow clipboard store (v0.2.1, user's design): AnsFlow keeps its OWN
+// AnsFlow clipboard store (v0.2.2, user's design): AnsFlow keeps its OWN
 // persistent clipboard per PC. Only copies made while AnsFlow runs enter
 // the store — pre-existing Windows history (incl. Windows-pinned items,
 // which WinRT cannot identify) is never imported. Windows history poll

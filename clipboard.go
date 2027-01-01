@@ -25,7 +25,7 @@ import (
 	"unicode/utf16"
 )
 
-// Clipboard v0.2.1 (user design): AnsFlow keeps its OWN persistent store
+// Clipboard v0.2.2 (user design): AnsFlow keeps its OWN persistent store
 // per PC (clipstore.go), synced with that PC's Windows clipboard history
 // incl. pinned items surviving clear. Paste latest/2nd/3rd + Win+V popup
 // paste FROM THE STORE. Between PCs only the latest copy syncs
@@ -253,7 +253,7 @@ public static class AnsFlowStream {
     return b;
   }
 }
-'@ -ReferencedAssemblies @('System.Runtime.WindowsRuntime', 'C:\Windows\System32\WinMetadata\Windows.winmd')
+'@ -ReferencedAssemblies @('System.Runtime.WindowsRuntime', 'C:/Windows/System32/WinMetadata/Windows.winmd')
             }
             $bytes = [AnsFlowStream]::ReadAll($stream)
           }
@@ -301,8 +301,7 @@ public static class AnsFlowStream {
   }
   Write-Output (@{ ok = $true; items = @($out) } | ConvertTo-Json -Compress -Depth 4)
 } catch {
-  $msg = ($_.Exception.Message -replace '["\\]', ' ')
-  Write-Output ('{"ok":false,"error":"' + $msg + '"}')
+  Write-Output (@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress)
 }
 `
 
