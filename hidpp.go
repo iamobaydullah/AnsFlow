@@ -6,6 +6,8 @@ package main
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -361,6 +363,9 @@ type hidDevice struct {
 	featBattery byte
 	recv        *receiver
 	pressed     map[uint16]bool
+	missCount   int    // consecutive failed probes while Present (hysteresis)
+	divertSig   string // last logged divert assignment signature
+	controlsSig string // last logged divertable-controls signature
 }
 
 type deviceManager struct {
@@ -498,6 +503,7 @@ func (dm *deviceManager) scanReceiver(rec *receiver) {
 			dm.devices[kind] = dev
 		}
 		dev.Present = true
+		dev.missCount = 0
 		dev.recv = rec
 		dev.featChange = feat
 		dev.HostCount = int(info[0])
@@ -513,10 +519,19 @@ func (dm *deviceManager) scanReceiver(rec *receiver) {
 		break // one mouse / one keyboard per receiver in this setup
 	}
 	if !foundPresent {
+		// Hysteresis: one failed probe is often a transient timeout
+		// (user log showed present/no-longer flapping every few seconds,
+		// re-running setup + divert re-apply each time). Only declare
+		// the device gone after 3 consecutive failed scans (~3s+);
+		// arrival stays instant on the first successful probe.
 		dm.mu.Lock()
 		if dev := dm.devices[kind]; dev != nil && dev.Present {
-			dev.Present = false
-			logf("hidpp: %s no longer on this PC", kind)
+			dev.missCount++
+			if dev.missCount >= 3 {
+				dev.Present = false
+				dev.missCount = 0
+				logf("hidpp: %s no longer on this PC", kind)
+			}
 		}
 		dm.mu.Unlock()
 	}
@@ -555,7 +570,19 @@ func (dm *deviceManager) setupDevice(dev *hidDevice) {
 			dev.Controls = controls
 			dev.controlCIDs = cids
 			dm.mu.Unlock()
-			logf("hidpp: %s has %d divertable controls, cids=%v", dev.Kind, len(controls), cids)
+			ids := make([]string, 0, len(cids))
+			for id := range cids {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			sig := strings.Join(ids, ",")
+			dm.mu.Lock()
+			changed := dev.controlsSig != sig
+			dev.controlsSig = sig
+			dm.mu.Unlock()
+			if changed {
+				logf("hidpp: %s has %d divertable controls, cids=%v", dev.Kind, len(controls), cids)
+			}
 		}
 	}
 	// Always know the MX Master 4 special CIDs even if enumeration missed
@@ -710,6 +737,12 @@ func (dm *deviceManager) applyDiverts(dev *hidDevice) {
 			}
 		}
 	}
+	type divertEntry struct {
+		id    string
+		cid   uint16
+		flags byte
+	}
+	var entries []divertEntry
 	for id, cid := range dev.controlCIDs {
 		isAssigned := assigned[id]
 		if alias := mediaControlForCID(cid); alias != "" && assigned[alias] {
@@ -719,12 +752,28 @@ func (dm *deviceManager) applyDiverts(dev *hidDevice) {
 		if isAssigned {
 			flags = 0x03 // dvalid + divert on (native action suppressed)
 		}
+		entries = append(entries, divertEntry{id, cid, flags})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].id < entries[j].id })
+	var sigParts []string
+	for _, e := range entries {
+		if e.flags == 0x03 {
+			sigParts = append(sigParts, e.id)
+		}
+	}
+	sig := strings.Join(sigParts, ",")
+	// Periodic re-apply still sends the requests (diverts can drop after
+	// a PC shift) but only logs when the assigned set changed or a
+	// request failed — re-logging every re-apply spammed the log.
+	logThis := dev.divertSig != sig
+	dev.divertSig = sig
+	for _, e := range entries {
 		// remap = own CID clears any old remap (0,0 would keep it, which
 		// could fire a second native action alongside the divert).
 		resp := dev.recv.request(dev.Index, dev.featReprog, 3,
-			[]byte{byte(cid >> 8), byte(cid), flags, byte(cid >> 8), byte(cid)}, 400*time.Millisecond)
-		if isAssigned {
-			logf("hidpp: divert %s %s cid=0x%04x flags=0x%02x resp=%v", dev.Kind, id, cid, flags, resp != nil)
+			[]byte{byte(e.cid >> 8), byte(e.cid), e.flags, byte(e.cid >> 8), byte(e.cid)}, 400*time.Millisecond)
+		if e.flags == 0x03 && (logThis || resp == nil) {
+			logf("hidpp: divert %s %s cid=0x%04x flags=0x%02x resp=%v", dev.Kind, e.id, e.cid, e.flags, resp != nil)
 		}
 	}
 }

@@ -138,3 +138,24 @@ func TestParseWinClipGet(t *testing.T) {
 		t.Fatalf("parse get image %v %+v", err, r)
 	}
 }
+
+func TestWinClipScriptTraps(t *testing.T) {
+	// v0.1.7 user-log bugs: $res.Items.Count enumerates WinRT items in
+	// PS5.1 (array of 1s, compare error) and single-arg AsStreamForRead
+	// has no matching overload. Neither may come back.
+	if strings.Contains(winClipScript, "-ge $res.Items.Count") ||
+		strings.Contains(winClipScript, "$res.Items[") ||
+		strings.Contains(winClipScript, "foreach ($it in $res.Items)") {
+		t.Fatal("winclip script uses WinRT collection directly; materialize @($res.Items) first")
+	}
+	if !strings.Contains(winClipScript, "$items = @($res.Items)") {
+		t.Fatal("winclip script must materialize history items")
+	}
+	if strings.Contains(winClipScript, "AsStreamForRead(") {
+		t.Fatal("winclip script must read image via DataReader, not AsStreamForRead")
+	}
+	if !strings.Contains(winClipScript, "DataReader") ||
+		!strings.Contains(winClipScript, "CopyToByteArray") {
+		t.Fatal("winclip script image read path missing")
+	}
+}

@@ -142,6 +142,9 @@ try {
   $null = [Windows.ApplicationModel.DataTransfer.DataPackageOperation, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
   $null = [Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
   $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
+  $null = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+  $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime]
+  $null = [Windows.Security.Cryptography.CryptographicBuffer, Windows.Security.Cryptography, ContentType=WindowsRuntime]
   function Await($op, $type) {
     $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
       $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
@@ -162,19 +165,23 @@ try {
     Write-Output ('{"ok":false,"error":"history status ' + $res.Status + '"}')
     exit 0
   }
+  # Materialize to a plain PowerShell array FIRST. $res.Items is a WinRT
+  # IVectorView: $res.Items.Count enumerates every item and returns an
+  # array of 1s in PS5.1 (user log: "Could not compare 0 to 1 1 1...").
+  $items = @($res.Items)
   $mode = $env:ANSFLOW_CLIP_MODE
   if ($mode -eq 'get') {
     $item = $null
     if ($env:ANSFLOW_CLIP_ID) {
-      foreach ($it in $res.Items) { if ($it.Id -eq $env:ANSFLOW_CLIP_ID) { $item = $it; break } }
+      foreach ($it in $items) { if ($it.Id -eq $env:ANSFLOW_CLIP_ID) { $item = $it; break } }
     }
     if ($null -eq $item) {
       $idx = [int]$env:ANSFLOW_CLIP_INDEX
-      if ($idx -lt 0 -or $idx -ge $res.Items.Count) {
+      if ($idx -lt 0 -or $idx -ge $items.Count) {
         Write-Output '{"ok":false,"error":"history index out of range"}'
         exit 0
       }
-      $item = $res.Items[$idx]
+      $item = $items[$idx]
     }
     # Return the item CONTENT only. Go sets the clipboard itself with
     # history-exclusion formats, so pasting never reorders history
@@ -183,11 +190,20 @@ try {
     if ($view.Contains($Formats::Bitmap) -and ($env:ANSFLOW_CLIP_KIND -eq 'image' -or -not $view.Contains($Formats::Text))) {
       $ref = Await ($view.GetBitmapAsync()) ([Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime])
       $stream = Await ($ref.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime])
-      $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
-      $fs = [System.IO.File]::Create($env:ANSFLOW_CLIP_TMP)
-      $net.CopyTo($fs)
-      $fs.Close()
-      $net.Close()
+      # Read via DataReader, not AsStreamForRead: the single-arg extension
+      # overload does not resolve in PS5.1 (user log: "Cannot find an
+      # overload for AsStreamForRead and the argument count: 1").
+      try {
+        $reader = [Windows.Storage.Streams.DataReader]::new($stream)
+        try {
+          $size = [uint32]$stream.Size
+          $null = Await ($reader.LoadAsync($size)) ([uint32])
+          $buf = $reader.ReadBuffer($size)
+          $bytes = $null
+          [Windows.Security.Cryptography.CryptographicBuffer]::CopyToByteArray($buf, [ref]$bytes)
+          [System.IO.File]::WriteAllBytes($env:ANSFLOW_CLIP_TMP, $bytes)
+        } finally { $reader.Dispose() }
+      } finally { $stream.Dispose() }
       Write-Output (@{ ok = $true; kind = 'image'; path = $env:ANSFLOW_CLIP_TMP } | ConvertTo-Json -Compress)
     } elseif ($view.Contains($Formats::Text)) {
       $txt = Await ($view.GetTextAsync()) ([string])
@@ -198,7 +214,7 @@ try {
     exit 0
   }
   $out = @()
-  foreach ($it in $res.Items) {
+  foreach ($it in $items) {
     $view = $it.Content
     if ($view.Contains($Formats::Text)) {
       $txt = Await ($view.GetTextAsync()) ([string])
