@@ -1,0 +1,40 @@
+name: Build and release AnsFlow
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - name: Build app and installer
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path settings.go -Pattern 'const version = "([^"]+)"').Matches[0].Groups[1].Value
+          $vfile = $ver -replace '\.','_'
+          "VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VFILE=$vfile" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $env:GOFLAGS = "-mod=mod"
+          go build -trimpath -ldflags="-H windowsgui" -o "AnsFlow$vfile.exe" .
+          Copy-Item "AnsFlow$vfile.exe" installer/app.exe
+          Push-Location installer
+          go build -trimpath -ldflags="-H windowsgui" -o "../AnsFlowSetup$vfile.exe" .
+          Pop-Location
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v$env:VER"
+          $asset = "AnsFlowSetup$env:VFILE.exe"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $asset --clobber
+          } else {
+            gh release create $tag $asset --title "AnsFlow $tag" --notes "AnsFlow $tag"
+          }
