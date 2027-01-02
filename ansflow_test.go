@@ -213,3 +213,33 @@ func TestShortcutForActionDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestEdgeGuardArrivalCooldown(t *testing.T) {
+	now := time.Now()
+	var g edgeGuard
+	// Fresh guard: armed.
+	if ok, _ := g.observe(now, 0); !ok {
+		t.Fatal("fresh guard should allow edge switch")
+	}
+	g.onArrival(now)
+	// Cursor still at edge inset: blocked during and after cooldown.
+	if ok, _ := g.observe(now.Add(500*time.Millisecond), arrivalInset); ok {
+		t.Fatal("blocked during cooldown at edge")
+	}
+	if ok, _ := g.observe(now.Add(2*time.Second), arrivalInset); ok {
+		t.Fatal("blocked after cooldown until cursor leaves edge")
+	}
+	// Cursor leaves edge but cooldown still running: blocked, then re-arms.
+	g.onArrival(now)
+	if ok, _ := g.observe(now.Add(500*time.Millisecond), edgeLeaveDistance+50); ok {
+		t.Fatal("blocked during cooldown even after leaving edge")
+	}
+	ok, rearmed := g.observe(now.Add(arrivalCooldown+time.Millisecond), edgeLeaveDistance+50)
+	if !ok || !rearmed {
+		t.Fatalf("should re-arm after cooldown+leave, ok=%v rearmed=%v", ok, rearmed)
+	}
+	// Re-arm transition reported once only.
+	if _, rearmed = g.observe(now.Add(2*time.Second), 0); rearmed {
+		t.Fatal("re-arm should be reported once")
+	}
+}

@@ -1,10 +1,10 @@
-AnsFlow v0.3.1 — MX Keys + MX Master 4, duita PC Flow switch
+AnsFlow v0.3.2 — MX Keys + MX Master 4, duita PC Flow switch
 ============================================================
 
 SETUP (duita PC-tei same kaj)
 1. Logi Options+ puropuri bondho koro (tray theke Quit). Logi cholle
    button divert niye jhamela hobe. Firmware update-er jonno pore khulte parba.
-2. AnsFlowSetup0_3_1.exe chalao, Yes dao. Admin lagbe na.
+2. AnsFlowSetup0_3_2.exe chalao, Yes dao. Admin lagbe na.
    SmartScreen ashle: More info > Run anyway.
 3. Windows Firewall jiggasha korle "Allow access" dao (duita PC-r moddhe
    LAN-e kotha bolar jonno lagbe).

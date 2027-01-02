@@ -31,6 +31,50 @@ type app struct {
 	prevMouse       bool
 	prevKeyboard    bool
 	hwnd            uintptr
+	edgeGuard       edgeGuard
+}
+
+// edgeGuard prevents ping-pong switching right after arrival: the arrival
+// cursor sits near the switch edge, so edge switching stays disarmed for a
+// short cooldown AND until the cursor has moved inward away from that edge.
+type edgeGuard struct {
+	disarmedUntil time.Time
+	needLeave     bool
+	disarmLogged  bool
+}
+
+const (
+	arrivalCooldown   = 1500 * time.Millisecond
+	edgeLeaveDistance = 40 // px inward from the switch edge to re-arm
+	arrivalInset      = 12 // px from the edge where the arrival cursor lands
+)
+
+func (g *edgeGuard) onArrival(now time.Time) {
+	g.disarmedUntil = now.Add(arrivalCooldown)
+	g.needLeave = true
+	g.disarmLogged = false
+}
+
+// observe reports whether edge switching is allowed now, and whether this
+// call transitioned disarmed -> armed (for one-time logging).
+func (g *edgeGuard) observe(now time.Time, distFromSwitchEdge int) (allowed, rearmed bool) {
+	wasDisarmed := g.needLeave || now.Before(g.disarmedUntil)
+	if g.needLeave && distFromSwitchEdge > edgeLeaveDistance {
+		g.needLeave = false
+	}
+	allowed = !g.needLeave && !now.Before(g.disarmedUntil)
+	return allowed, wasDisarmed && allowed
+}
+
+func (a *app) disarmEdgeOnArrival(reason string) {
+	a.mu.Lock()
+	a.edgeGuard.onArrival(time.Now())
+	already := a.edgeGuard.disarmLogged
+	a.edgeGuard.disarmLogged = true
+	a.mu.Unlock()
+	if !already {
+		logf("edge switch disarmed on arrival (%s), re-arms after %s and cursor leaves edge", reason, arrivalCooldown)
+	}
 }
 
 func main() {
@@ -150,12 +194,13 @@ func (a *app) onPeerMessage(msg *wireMsg) {
 		a.clip.setFromPeer(msg.Text)
 	case "arriving":
 		a.clip.markArrived()
-		// place cursor at the edge facing the other PC
+		a.disarmEdgeOnArrival("peer notice")
+		// place cursor near (inset from) the edge facing the other PC
 		left, top, width, height := virtualScreen()
 		s := a.settings.get()
-		x := left + width - 2
+		x := left + width - 1 - arrivalInset
 		if s.Side == "right" {
-			x = left + 1
+			x = left + arrivalInset
 		}
 		y := top + int(msg.Y*float64(height))
 		if y < top+2 {
@@ -179,6 +224,9 @@ func (a *app) onDevicesChanged() {
 	wasHere := a.prevMouse || a.prevKeyboard
 	a.prevMouse, a.prevKeyboard = mouseNow, keyboardNow
 	a.mu.Unlock()
+	if !wasHere && (mouseNow || keyboardNow) {
+		a.disarmEdgeOnArrival("devices present")
+	}
 	// Physical Easy-Switch away: if the other PC now has the devices,
 	// send the last copied text over.
 	if wasHere && !mouseNow && !keyboardNow {
@@ -263,6 +311,20 @@ func (a *app) edgeLoop() {
 		}
 		x, _ := cursorPos()
 		left, _, width, _ := virtualScreen()
+		distFromSwitchEdge := x - left
+		if s.Side == "left" {
+			distFromSwitchEdge = left + width - 1 - x
+		}
+		a.mu.Lock()
+		allowed, rearmed := a.edgeGuard.observe(time.Now(), distFromSwitchEdge)
+		a.mu.Unlock()
+		if rearmed {
+			logf("edge switch re-armed (cooldown over, cursor left edge)")
+		}
+		if !allowed {
+			edgeSide = ""
+			continue
+		}
 		side := ""
 		if x <= left && s.Side == "right" {
 			side = "left"
