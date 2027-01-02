@@ -39,6 +39,7 @@ var (
 	pCallNextHookEx      = proc(user32, "CallNextHookEx")
 	pUnhookWindowsHookEx = proc(user32, "UnhookWindowsHookEx")
 	pSendInput           = proc(user32, "SendInput")
+	pMapVirtualKeyW      = proc(user32, "MapVirtualKeyW")
 	pOpenClipboard       = proc(user32, "OpenClipboard")
 	pCloseClipboard      = proc(user32, "CloseClipboard")
 	pGetClipboardData    = proc(user32, "GetClipboardData")
@@ -152,8 +153,14 @@ func sendKey(vk uint16, up bool) {
 	if isExtendedVK(vk) {
 		flags |= keyExtended
 	}
-	in := input{Type: inputKeyboard, Ki: keybdInput{WVk: vk, DwFlags: flags}}
-	pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	// Include the scan code: some targets (shell Win+V, Discord)
+	// ignore VK-only synthetic input with wScan=0.
+	scan, _, _ := pMapVirtualKeyW.Call(uintptr(vk), 0) // MAPVK_VK_TO_VSC
+	in := input{Type: inputKeyboard, Ki: keybdInput{WVk: vk, WScan: uint16(scan), DwFlags: flags}}
+	r, _, errno := pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if r == 0 {
+		logf("sendinput: key 0x%02X up=%v failed: %v", vk, up, errno)
+	}
 }
 
 func isExtendedVK(vk uint16) bool {
@@ -189,7 +196,10 @@ func sendMouse(flags, data uint32) {
 	mi := (*mouseInput)(unsafe.Pointer(&in.Ki))
 	mi.MouseData = data
 	mi.DwFlags = flags
-	pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	r, _, errno := pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if r == 0 {
+		logf("sendinput: mouse flags=0x%X failed: %v", flags, errno)
+	}
 }
 
 var vkNames = map[string]uint16{

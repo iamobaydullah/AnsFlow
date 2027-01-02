@@ -175,3 +175,41 @@ func TestMigrateRemovedClipboardActions(t *testing.T) {
 		}
 	}
 }
+
+func TestShortcutForActionDispatch(t *testing.T) {
+	want := map[string][]uint16{
+		"paste":             {0x11, 'V'},
+		"copy":              {0x11, 'C'},
+		"close-tab":         {0x11, 'W'},
+		"windows-clipboard": {0x5B, 'V'},
+		"cut":               {0x11, 'X'},
+		"undo":              {0x11, 'Z'},
+		"redo":              {0x11, 'Y'},
+	}
+	for action, vks := range want {
+		got := shortcutForAction(action)
+		if len(got) != len(vks) {
+			t.Fatalf("%s: got %v want %v", action, got, vks)
+		}
+		for i := range vks {
+			if got[i] != vks[i] {
+				t.Fatalf("%s: got %v want %v", action, got, vks)
+			}
+		}
+	}
+	// Every catalog action must be dispatchable: shortcut, or a
+	// known non-shortcut case in executeAction.
+	nonShortcut := map[string]bool{
+		"default": true, "keyboard-shortcut": true, "volume-up": true,
+		"volume-down": true, "mute": true, "play-pause": true,
+		"next-track": true, "prev-track": true, "calculator": true,
+		"back": true, "forward": true, "middle-click": true,
+		"scroll-up": true, "scroll-down": true, "hscroll-left": true,
+		"hscroll-right": true, "switch-pc": true, "none": true,
+	}
+	for _, def := range actionCatalog {
+		if shortcutForAction(def.ID) == nil && !nonShortcut[def.ID] {
+			t.Fatalf("catalog action %q has no dispatch path", def.ID)
+		}
+	}
+}

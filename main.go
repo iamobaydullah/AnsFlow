@@ -404,30 +404,59 @@ func (a *app) handleControl(control string) {
 		}
 	}
 	if !ok {
-		if mediaControls[control] {
-			logf("media key %s pressed but no assignment found", control)
-		}
+		logf("control %s pressed but no assignment found", control)
 		return
 	}
 	a.executeControl(control, assign)
 }
 
-func (a *app) executeAction(as Assignment) {
-	switch as.Action {
+// shortcutForAction maps shortcut actions to VK sequences. Kept pure
+// for tests: v0.3.0 clipboard removal left paste/windows-clipboard
+// assignments visible in Settings but presses did nothing on the
+// user's PC with no log line, so dispatch is now logged + tested.
+func shortcutForAction(action string) []uint16 {
+	switch action {
 	case "paste":
-		sendShortcut(0x11, 'V')
+		return []uint16{0x11, 'V'}
 	case "copy":
-		sendShortcut(0x11, 'C')
+		return []uint16{0x11, 'C'}
 	case "close-tab":
-		sendShortcut(0x11, 'W')
+		return []uint16{0x11, 'W'}
 	case "windows-clipboard":
-		sendShortcut(0x5B, 'V')
+		return []uint16{0x5B, 'V'}
 	case "cut":
-		sendShortcut(0x11, 'X')
+		return []uint16{0x11, 'X'}
 	case "undo":
-		sendShortcut(0x11, 'Z')
+		return []uint16{0x11, 'Z'}
 	case "redo":
-		sendShortcut(0x11, 'Y')
+		return []uint16{0x11, 'Y'}
+	case "screenshot":
+		return []uint16{0x5B, 0x10, 'S'}
+	case "task-view":
+		return []uint16{0x5B, 0x09}
+	case "desktop-left":
+		return []uint16{0x11, 0x5B, 0x25}
+	case "desktop-right":
+		return []uint16{0x11, 0x5B, 0x27}
+	case "show-desktop":
+		return []uint16{0x5B, 'D'}
+	case "lock-pc":
+		return []uint16{0x5B, 'L'}
+	case "zoom-in":
+		return []uint16{0x11, 0xBB}
+	case "zoom-out":
+		return []uint16{0x11, 0xBD}
+	}
+	return nil
+}
+
+func (a *app) executeAction(as Assignment) {
+	logf("action: executing %s", as.Action)
+	if vks := shortcutForAction(as.Action); vks != nil {
+		sendShortcut(vks...)
+		return
+	}
+	switch as.Action {
 	case "volume-up":
 		tapKey(0xAF)
 	case "volume-down":
@@ -459,22 +488,6 @@ func (a *app) executeAction(as Assignment) {
 		sendMouse(mouseHWheel, uint32(0xFFFFFF88))
 	case "hscroll-right":
 		sendMouse(mouseHWheel, 120)
-	case "screenshot":
-		sendShortcut(0x5B, 0x10, 'S')
-	case "task-view":
-		sendShortcut(0x5B, 0x09)
-	case "desktop-left":
-		sendShortcut(0x11, 0x5B, 0x25)
-	case "desktop-right":
-		sendShortcut(0x11, 0x5B, 0x27)
-	case "show-desktop":
-		sendShortcut(0x5B, 'D')
-	case "lock-pc":
-		sendShortcut(0x5B, 'L')
-	case "zoom-in":
-		sendShortcut(0x11, 0xBB)
-	case "zoom-out":
-		sendShortcut(0x11, 0xBD)
 	case "switch-pc":
 		a.switchToOtherPC("assigned action")
 	case "keyboard-shortcut":
@@ -482,6 +495,8 @@ func (a *app) executeAction(as Assignment) {
 			sendShortcut(vks...)
 		}
 	case "none":
+	default:
+		logf("action: unknown action %q, nothing executed", as.Action)
 	}
 }
 
@@ -770,7 +785,8 @@ func mouseHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 					// XBUTTONUP, so suppressing down alone still
 					// navigated back/forward (double action).
 					if isDown {
-						go globalApp.executeAction(assign)
+						logf("mouse hook: %s action=%s", control, assign.Action)
+						go globalApp.executeControlFrom(control, assign, "mouse")
 					}
 					return 1 // suppress native action
 				}

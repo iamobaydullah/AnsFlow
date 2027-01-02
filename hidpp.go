@@ -900,7 +900,9 @@ func (dm *deviceManager) onEvent(rec *receiver, pkt []byte) {
 		return
 	}
 	if dev.featReprog != 0 && pkt[2] == dev.featReprog {
-		logf("hidpp: %s reprog event fn=%d pkt=% x", dev.Kind, pkt[3]>>4, pkt)
+		// Non-button reprog events (fn!=0, e.g. haptic panel
+		// keepalive roughly every minute) are not presses;
+		// logging them only spams the log (2027-01-02 log).
 		return
 	}
 	// changeHost announcement (user pressed Easy-Switch): fn0 unsolicited
