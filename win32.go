@@ -179,16 +179,50 @@ func tapKey(vk uint16) {
 
 // sendShortcut holds keys briefly: instant down/up was missed by some apps
 // (screenshot-selection copy with mouse-button Ctrl+C failed, 2027-01-01).
+func keyInput(vk uint16, up bool) input {
+	flags := uint32(0)
+	if up {
+		flags |= keyUp
+	}
+	if isExtendedVK(vk) {
+		flags |= keyExtended
+	}
+	scan, _, _ := pMapVirtualKeyW.Call(uintptr(vk), 0)
+	return input{Type: inputKeyboard, Ki: keybdInput{WVk: vk, WScan: uint16(scan), DwFlags: flags}}
+}
+
+func sendInputs(ins []input, what string) {
+	if len(ins) == 0 {
+		return
+	}
+	r, _, errno := pSendInput.Call(uintptr(len(ins)), uintptr(unsafe.Pointer(&ins[0])), unsafe.Sizeof(ins[0]))
+	if int(r) != len(ins) {
+		logf("sendinput: %s sent %d/%d failed: %v", what, r, len(ins), errno)
+	}
+}
+
+// sendShortcut sends all key-downs in ONE SendInput batch, holds, then
+// all key-ups in one batch. Separate per-key SendInput calls with sleeps
+// made Win+V unreliable when some apps (Notepad++) were focused: the
+// shell missed the chord. Win chords get a longer hold.
 func sendShortcut(vks ...uint16) {
+	downs := make([]input, 0, len(vks))
 	for _, vk := range vks {
-		sendKey(vk, false)
-		time.Sleep(25 * time.Millisecond)
+		downs = append(downs, keyInput(vk, false))
 	}
-	time.Sleep(60 * time.Millisecond)
+	sendInputs(downs, "shortcut down")
+	hold := 70 * time.Millisecond
+	for _, vk := range vks {
+		if vk == 0x5B || vk == 0x5C {
+			hold = 160 * time.Millisecond
+		}
+	}
+	time.Sleep(hold)
+	ups := make([]input, 0, len(vks))
 	for i := len(vks) - 1; i >= 0; i-- {
-		sendKey(vks[i], true)
-		time.Sleep(15 * time.Millisecond)
+		ups = append(ups, keyInput(vks[i], true))
 	}
+	sendInputs(ups, "shortcut up")
 }
 
 func sendMouse(flags, data uint32) {

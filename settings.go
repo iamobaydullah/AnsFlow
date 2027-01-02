@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const version = "0.3.2"
+const version = "0.3.3"
 
 type Assignment struct {
 	Action   string `json:"action"`
@@ -318,4 +318,23 @@ func itoa(i int) string {
 		return string(rune('0' + i))
 	}
 	return string(rune('0'+i/10)) + string(rune('0'+i%10))
+}
+
+// suppressMouseControl reports whether a mouse control is assigned
+// non-Default globally or in any per-app profile. The mouse hook uses
+// this (no foregroundExe/OpenProcess in the hook proc: slow hook procs
+// hit LowLevelHooksTimeout and Windows lets the native XButton through,
+// e.g. Notepad++ tab switch on Back=paste).
+func (st *settingsStore) suppressMouseControl(control string) bool {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if a, ok := st.s.Assignments[control]; ok && a.Action != "" && a.Action != "default" {
+		return true
+	}
+	for _, prof := range st.s.Profiles {
+		if a, ok := prof[control]; ok && a.Action != "" && a.Action != "default" {
+			return true
+		}
+	}
+	return false
 }

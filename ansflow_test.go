@@ -243,3 +243,17 @@ func TestEdgeGuardArrivalCooldown(t *testing.T) {
 		t.Fatal("re-arm should be reported once")
 	}
 }
+
+func TestSuppressMouseControl(t *testing.T) {
+	st := &settingsStore{s: defaultSettings()}
+	if !st.suppressMouseControl("mouse:back") || !st.suppressMouseControl("mouse:forward") {
+		t.Fatal("fixed Back/Forward assignments must suppress native XButton")
+	}
+	if st.suppressMouseControl("mouse:middle") {
+		t.Fatal("unassigned middle must not suppress")
+	}
+	st.s.Profiles["notepad++.exe"] = map[string]Assignment{"mouse:middle": {Action: "paste"}}
+	if !st.suppressMouseControl("mouse:middle") {
+		t.Fatal("per-app profile assignment must suppress in hook")
+	}
+}

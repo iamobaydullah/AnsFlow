@@ -514,6 +514,9 @@ func shortcutForAction(action string) []uint16 {
 
 func (a *app) executeAction(as Assignment) {
 	logf("action: executing %s", as.Action)
+	if as.Action == "windows-clipboard" {
+		logf("windows-clipboard: sending Win+V, foreground=%s", foregroundExe())
+	}
 	if vks := shortcutForAction(as.Action); vks != nil {
 		sendShortcut(vks...)
 		return
@@ -841,17 +844,24 @@ func mouseHookProc(code int32, wParam uintptr, lParam uintptr) uintptr {
 					control = "mouse:thumb-left"
 				}
 			}
-			if control != "" {
-				if assign, ok := globalApp.settings.assignmentFor(control, foregroundExe()); ok {
-					// Suppress BOTH down and up: browsers act on
-					// XBUTTONUP, so suppressing down alone still
-					// navigated back/forward (double action).
-					if isDown {
-						logf("mouse hook: %s action=%s", control, assign.Action)
-						go globalApp.executeControlFrom(control, assign, "mouse")
-					}
-					return 1 // suppress native action
+			if control != "" && globalApp.settings.suppressMouseControl(control) {
+				// Suppress BOTH down and up in every app: browsers act
+				// on XBUTTONUP, Notepad++ switches tab on XButton.
+				// Keep the hook proc fast (no foregroundExe/log IO):
+				// resolve assignment + execute in a goroutine.
+				if isDown {
+					go func(control string) {
+						exe := foregroundExe()
+						assign, ok := globalApp.settings.assignmentFor(control, exe)
+						if !ok {
+							logf("mouse hook: %s suppressed in %s but no assignment resolved", control, exe)
+							return
+						}
+						logf("mouse hook: %s action=%s suppressed native in %s", control, assign.Action, exe)
+						globalApp.executeControlFrom(control, assign, "mouse")
+					}(control)
 				}
+				return 1 // suppress native action
 			}
 		}
 	}
