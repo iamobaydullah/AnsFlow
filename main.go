@@ -40,6 +40,7 @@ type app struct {
 type edgeGuard struct {
 	disarmedUntil time.Time
 	needLeave     bool
+	disarmed      bool
 	disarmLogged  bool
 }
 
@@ -52,18 +53,22 @@ const (
 func (g *edgeGuard) onArrival(now time.Time) {
 	g.disarmedUntil = now.Add(arrivalCooldown)
 	g.needLeave = true
+	g.disarmed = true
 	g.disarmLogged = false
 }
 
 // observe reports whether edge switching is allowed now, and whether this
 // call transitioned disarmed -> armed (for one-time logging).
 func (g *edgeGuard) observe(now time.Time, distFromSwitchEdge int) (allowed, rearmed bool) {
-	wasDisarmed := g.needLeave || now.Before(g.disarmedUntil)
 	if g.needLeave && distFromSwitchEdge > edgeLeaveDistance {
 		g.needLeave = false
 	}
 	allowed = !g.needLeave && !now.Before(g.disarmedUntil)
-	return allowed, wasDisarmed && allowed
+	rearmed = g.disarmed && allowed
+	if allowed {
+		g.disarmed = false
+	}
+	return allowed, rearmed
 }
 
 func (a *app) disarmEdgeOnArrival(reason string) {
@@ -515,7 +520,7 @@ func shortcutForAction(action string) []uint16 {
 func (a *app) executeAction(as Assignment) {
 	logf("action: executing %s", as.Action)
 	if as.Action == "windows-clipboard" {
-		logf("windows-clipboard: sending Win+V, foreground=%s", foregroundExe())
+		logf("windows-clipboard: sending Win+V scancode mode, foreground=%s", foregroundExe())
 	}
 	if vks := shortcutForAction(as.Action); vks != nil {
 		sendShortcut(vks...)

@@ -132,6 +132,7 @@ const (
 	inputKeyboard = 1
 	keyUp         = 0x0002
 	keyExtended   = 0x0001
+	keyScanCode   = 0x0008
 
 	mouseLeftDown   = 0x0002
 	mouseLeftUp     = 0x0004
@@ -201,23 +202,153 @@ func sendInputs(ins []input, what string) {
 	}
 }
 
-// sendShortcut sends all key-downs in ONE SendInput batch, holds, then
-// all key-ups in one batch. Separate per-key SendInput calls with sleeps
-// made Win+V unreliable when some apps (Notepad++) were focused: the
-// shell missed the chord. Win chords get a longer hold.
+// scanCodeForVK returns the set-1 scan code for common keys, for
+// KEYEVENTF_SCANCODE input that looks like a physical key press.
+// Extended keys (Win, arrows, ...) carry the E0 prefix via the
+// KEYEVENTF_EXTENDEDKEY flag, so only the low byte is returned.
+func scanCodeForVK(vk uint16) (uint16, bool) {
+	if vk >= 'A' && vk <= 'Z' {
+		// QWERTY rows: Q..P, A..L, Z..M
+		rows := []struct {
+			keys string
+			base uint16
+		}{
+			{"QWERTYUIOP", 0x10},
+			{"ASDFGHJKL", 0x1E},
+			{"ZXCVBNM", 0x2C},
+		}
+		for _, r := range rows {
+			for i := 0; i < len(r.keys); i++ {
+				if uint16(r.keys[i]) == vk {
+					return r.base + uint16(i), true
+				}
+			}
+		}
+	}
+	if vk >= '1' && vk <= '9' {
+		return 0x02 + (vk - '1'), true
+	}
+	switch vk {
+	case '0':
+		return 0x0B, true
+	case 0x5B: // LWin
+		return 0x5B, true
+	case 0x5C: // RWin
+		return 0x5C, true
+	case 0x11: // LCtrl
+		return 0x1D, true
+	case 0x10: // LShift
+		return 0x2A, true
+	case 0x12: // LAlt
+		return 0x38, true
+	case 0x09: // Tab
+		return 0x0F, true
+	case 0x0D: // Enter
+		return 0x1C, true
+	case 0x1B: // Esc
+		return 0x01, true
+	case 0x20: // Space
+		return 0x39, true
+	case 0x25: // Left
+		return 0x4B, true
+	case 0x26: // Up
+		return 0x48, true
+	case 0x27: // Right
+		return 0x4D, true
+	case 0x28: // Down
+		return 0x50, true
+	case 0x2D: // Insert
+		return 0x52, true
+	case 0x2E: // Delete
+		return 0x53, true
+	case 0x24: // Home
+		return 0x47, true
+	case 0x23: // End
+		return 0x4F, true
+	case 0x21: // PageUp
+		return 0x49, true
+	case 0x22: // PageDown
+		return 0x51, true
+	}
+	if vk >= 0x70 && vk <= 0x7B { // F1..F12
+		if vk <= 0x79 {
+			return 0x3B + (vk - 0x70), true
+		}
+		return 0x57 + (vk - 0x7A), true
+	}
+	return 0, false
+}
+
+func isWinChord(vks []uint16) bool {
+	for _, vk := range vks {
+		if vk == 0x5B || vk == 0x5C {
+			return true
+		}
+	}
+	return false
+}
+
+// scanKeyInput builds a KEYEVENTF_SCANCODE input (wVk=0, ignored in
+// scancode mode per MS docs) for one key press/release.
+func scanKeyInput(vk uint16, up bool) (input, bool) {
+	scan, ok := scanCodeForVK(vk)
+	if !ok {
+		return input{}, false
+	}
+	flags := uint32(keyScanCode)
+	if up {
+		flags |= keyUp
+	}
+	if isExtendedVK(vk) {
+		flags |= keyExtended
+	}
+	return input{Type: inputKeyboard, Ki: keybdInput{WVk: 0, WScan: scan, DwFlags: flags}}, true
+}
+
+// sendShortcut: Win chords go out in KEYEVENTF_SCANCODE mode, one
+// sequential SendInput per key with short sleeps, like a physical
+// keyboard. VK-mode synthetic Win+V opened the clipboard from the
+// browser but not with Notepad++ focused (manual Win+V worked
+// there), v0.3.3. Other chords keep the one-batch VK path that
+// Ctrl+C/V/W rely on.
 func sendShortcut(vks ...uint16) {
+	if isWinChord(vks) {
+		downs := make([]input, 0, len(vks))
+		ok := true
+		for _, vk := range vks {
+			in, good := scanKeyInput(vk, false)
+			if !good {
+				ok = false
+				break
+			}
+			downs = append(downs, in)
+		}
+		if ok {
+			logf("sendinput: win chord scancode mode (%d keys)", len(vks))
+			for i, in := range downs {
+				sendInputs([]input{in}, "win chord down")
+				if i < len(downs)-1 {
+					time.Sleep(40 * time.Millisecond)
+				}
+			}
+			time.Sleep(70 * time.Millisecond)
+			for i := len(vks) - 1; i >= 0; i-- {
+				in, _ := scanKeyInput(vks[i], true)
+				sendInputs([]input{in}, "win chord up")
+				if i > 0 {
+					time.Sleep(30 * time.Millisecond)
+				}
+			}
+			return
+		}
+		logf("sendinput: win chord has key without scancode, VK fallback")
+	}
 	downs := make([]input, 0, len(vks))
 	for _, vk := range vks {
 		downs = append(downs, keyInput(vk, false))
 	}
 	sendInputs(downs, "shortcut down")
-	hold := 70 * time.Millisecond
-	for _, vk := range vks {
-		if vk == 0x5B || vk == 0x5C {
-			hold = 160 * time.Millisecond
-		}
-	}
-	time.Sleep(hold)
+	time.Sleep(70 * time.Millisecond)
 	ups := make([]input, 0, len(vks))
 	for i := len(vks) - 1; i >= 0; i-- {
 		ups = append(ups, keyInput(vks[i], true))

@@ -257,3 +257,33 @@ func TestSuppressMouseControl(t *testing.T) {
 		t.Fatal("per-app profile assignment must suppress in hook")
 	}
 }
+
+func TestWinChordScanInputs(t *testing.T) {
+	if !isWinChord([]uint16{0x5B, 'V'}) {
+		t.Fatal("Win+V must be a win chord")
+	}
+	if isWinChord([]uint16{0x11, 'V'}) {
+		t.Fatal("Ctrl+V must stay on the VK batch path")
+	}
+	win, ok := scanKeyInput(0x5B, false)
+	if !ok || win.Ki.WVk != 0 || win.Ki.WScan != 0x5B ||
+		win.Ki.DwFlags != keyScanCode|keyExtended {
+		t.Fatalf("LWin scan input wrong: %+v ok=%v", win.Ki, ok)
+	}
+	v, ok := scanKeyInput('V', false)
+	if !ok || v.Ki.WVk != 0 || v.Ki.WScan != 0x2F || v.Ki.DwFlags != keyScanCode {
+		t.Fatalf("V scan input wrong: %+v ok=%v", v.Ki, ok)
+	}
+	vUp, ok := scanKeyInput('V', true)
+	if !ok || vUp.Ki.DwFlags != keyScanCode|keyUp {
+		t.Fatalf("V up scan input wrong: %+v ok=%v", vUp.Ki, ok)
+	}
+	// Other Win chords in the catalog must all have scancodes.
+	for _, action := range []string{"windows-clipboard", "screenshot", "task-view", "desktop-left", "desktop-right", "show-desktop", "lock-pc"} {
+		for _, vk := range shortcutForAction(action) {
+			if _, ok := scanKeyInput(vk, false); !ok {
+				t.Fatalf("%s key 0x%02X has no scancode", action, vk)
+			}
+		}
+	}
+}

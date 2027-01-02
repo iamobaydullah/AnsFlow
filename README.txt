@@ -1,4 +1,4 @@
-AnsFlow v0.3.3 — MX Keys + MX Master 4, duita PC Flow switch
+AnsFlow v0.3.4 — MX Keys + MX Master 4, duita PC Flow switch
 ============================================================
 
 SETUP (duita PC-tei same kaj)
